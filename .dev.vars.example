@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local development (never commit .dev.vars).
+ENVIRONMENT=development
+ACCESS_TEAM_DOMAIN=
+ACCESS_AUD=
+ADMIN_EMAIL=

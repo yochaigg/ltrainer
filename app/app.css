@@ -1,15 +1,186 @@
 @import "tailwindcss" source(".");
 
+/*
+ * Ltrainer — "training logbook" look.
+ * Hairlines instead of shadows, big grotesk numerals, lime reserved for
+ * the primary action on a screen. No gradients, no glassy cards.
+ */
 @theme {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif,
-    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-display: "Space Grotesk", "Inter", ui-sans-serif, system-ui, sans-serif;
+
+  --color-ink: #111214; /* page */
+  --color-panel: #1c1d20; /* surfaces */
+  --color-raise: #24262a; /* pressed / inputs */
+  --color-line: #2c2e33; /* hairlines */
+  --color-mute: #8b8e96; /* secondary text */
+  --color-soft: #c9cbd1; /* body text */
+  --color-chalk: #f3f3f0; /* headings */
+  --color-lime: #d4ff3a; /* primary action only */
+  --color-warn: #ffb547;
+  --color-bad: #ff6b5e;
+  --color-good: #7ee0a1;
 }
 
 html,
 body {
-  @apply bg-white dark:bg-gray-950;
+  background: var(--color-ink);
+  color: var(--color-soft);
+  color-scheme: dark;
+  -webkit-tap-highlight-color: transparent;
+}
 
-  @media (prefers-color-scheme: dark) {
-    color-scheme: dark;
+body {
+  font-feature-settings: "cv11", "ss01";
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+.display {
+  font-family: var(--font-display);
+  color: var(--color-chalk);
+  letter-spacing: -0.02em;
+}
+
+.num {
+  font-family: var(--font-display);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.02em;
+}
+
+.label {
+  font-size: 0.6875rem;
+  line-height: 1rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--color-mute);
+  font-weight: 600;
+}
+
+/* Form controls */
+.field {
+  display: block;
+  width: 100%;
+  min-height: 48px;
+  border-radius: 6px;
+  background: var(--color-raise);
+  border: 1px solid var(--color-line);
+  padding: 0.65rem 0.8rem;
+  color: var(--color-chalk);
+  font-size: 16px; /* avoids iOS zoom */
+  outline: none;
+}
+.field:focus {
+  border-color: var(--color-chalk);
+}
+.field::placeholder {
+  color: #5d6068;
+}
+textarea.field {
+  min-height: 92px;
+}
+select.field {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, var(--color-mute) 50%),
+    linear-gradient(135deg, var(--color-mute) 50%, transparent 50%);
+  background-position: calc(100% - 18px) 21px, calc(100% - 13px) 21px;
+  background-size: 5px 5px;
+  background-repeat: no-repeat;
+  padding-right: 2.2rem;
+}
+input[type="date"].field,
+input[type="time"].field {
+  color-scheme: dark;
+}
+
+/* Buttons */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 44px;
+  padding: 0 1rem;
+  border-radius: 6px;
+  font-weight: 600;
+  font-size: 0.9375rem;
+  border: 1px solid var(--color-line);
+  color: var(--color-chalk);
+  background: transparent;
+  white-space: nowrap;
+  transition: background 0.12s, border-color 0.12s, transform 0.06s;
+}
+.btn:active {
+  transform: translateY(1px);
+}
+.btn:hover {
+  border-color: #4a4d55;
+}
+.btn-primary {
+  background: var(--color-lime);
+  color: #111214;
+  border-color: var(--color-lime);
+}
+.btn-primary:hover {
+  border-color: var(--color-lime);
+  filter: brightness(1.05);
+}
+.btn-quiet {
+  border-color: transparent;
+  color: var(--color-soft);
+}
+.btn-danger {
+  color: var(--color-bad);
+  border-color: #4a2a28;
+}
+.btn-on {
+  background: var(--color-chalk);
+  color: #111214;
+  border-color: var(--color-chalk);
+}
+.btn[disabled] {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.hair > * + * {
+  border-top: 1px solid var(--color-line);
+}
+
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--color-mute);
+  white-space: nowrap;
+}
+.pill::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.safe-bottom {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 76px);
+}
+@media (min-width: 768px) {
+  .safe-bottom {
+    padding-bottom: 3rem;
   }
+}
+
+details > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details > summary::-webkit-details-marker {
+  display: none;
 }
