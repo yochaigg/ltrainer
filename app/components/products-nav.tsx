@@ -8,8 +8,9 @@ export function ProductsNav() {
     <Segmented
       items={[
         { to: "/admin/products", label: t.products.plans, active: pathname.startsWith("/admin/products") },
-        { to: "/admin/promotions", label: t.products.promotions, active: pathname.startsWith("/admin/promotions") },
-        { to: "/admin/credits", label: t.products.ledger, active: pathname.startsWith("/admin/credits") },
+        { to: "/admin/promotions", label: t.products.promotionsShort, active: pathname.startsWith("/admin/promotions") },
+        { to: "/admin/credits", label: t.products.ledgerShort, active: pathname.startsWith("/admin/credits") },
+        { to: "/admin/reports", label: t.products.reports, active: pathname.startsWith("/admin/reports") },
       ]}
     />
   );

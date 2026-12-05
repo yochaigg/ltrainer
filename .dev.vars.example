@@ -3,3 +3,7 @@ ENVIRONMENT=development
 ACCESS_TEAM_DOMAIN=
 ACCESS_AUD=
 ADMIN_EMAIL=
+
+# Optional, to test automatic WhatsApp sending (never commit real values):
+# WHATSAPP_TOKEN=
+# WHATSAPP_PHONE_NUMBER_ID=

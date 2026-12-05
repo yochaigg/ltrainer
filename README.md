@@ -1,7 +1,9 @@
 # Ltrainer
 
 Private training-management app for one trainer (Montevideo). Runs 100% on Cloudflare:
-a Worker (React Router, framework mode) + a D1 database + a daily Cron Trigger.
+a Worker (React Router, framework mode) + a D1 database + Cron Triggers (daily + every 15 minutes).
+Clients don't install anything: they get WhatsApp messages and emails, and the few links (health form)
+open in their phone's browser. No App Store / Play Store.
 The admin lives at `/admin` and is protected by Cloudflare Access (only your email).
 
 - Times are stored in UTC and shown in America/Montevideo. Weeks start Monday.
@@ -100,7 +102,37 @@ PIN you receive, and you're in. Tip: "Add to Home Screen" makes it feel like an 
 ### 4. Settings in the app
 
 **Settings**: business name, late-cancel window (24h by default), no-show rule, free trial on/off,
-bank details. Leave "Public URL" empty unless you add a custom domain.
+bank details, automatic reminders. Leave "Public URL" empty unless you add a custom domain.
+
+### 5. Email to clients (optional, recommended)
+
+Reminders and messages can go out by email automatically. You need a domain of your own
+(e.g. `tuestudio.uy`) whose DNS is on Cloudflare.
+
+1. Cloudflare dashboard → your domain → **Email** → **Email Sending** (Cloudflare Email Service)
+   → onboard the domain and let Cloudflare add the DNS records it asks for.
+   (Cloudflare renames these menus from time to time; look for "Email Service" / "Email Sending".)
+2. In `wrangler.jsonc`, remove the `//` in front of the three `"send_email"` lines.
+3. Deploy: `npm run deploy`.
+4. In the app: **Settings → Connections → Send from**: an address on that domain, e.g. `hola@tuestudio.uy`.
+   Optionally **Replies go to** your Gmail. Save. Email shows **Connected**.
+
+Until this is done everything still works: WhatsApp messages wait on **Today** for one tap each.
+
+### 6. WhatsApp Business API (optional, later)
+
+Without it, WhatsApp is tap-to-send (Ltrainer opens WhatsApp with the text ready). To make WhatsApp
+reminders fully automatic you need a Meta WhatsApp Business account, a phone number for it, and
+message templates approved by Meta (WhatsApp only lets a business start a chat with an approved template).
+Template body variables, in order: `{{1}}` name, `{{2}}` class, `{{3}}` date, `{{4}}` time, `{{5}}` place
+(renewal template: `{{1}}` name, `{{2}}` classes left). Then:
+
+```powershell
+npx wrangler secret put WHATSAPP_TOKEN
+npx wrangler secret put WHATSAPP_PHONE_NUMBER_ID
+```
+
+and type the template names in **Settings → Connections → Approved template names**.
 
 ---
 
@@ -124,7 +156,8 @@ npm run db:migrate:remote     # Cloudflare (type y to confirm)
 
 New migrations go in `migrations/NNNN_name.sql` (plain SQL, never edit an applied one).
 
-Change a secret later: `npx wrangler secret put ACCESS_AUD` (or `ACCESS_TEAM_DOMAIN`, `ADMIN_EMAIL`).
+Change a secret later: `npx wrangler secret put ACCESS_AUD` (or `ACCESS_TEAM_DOMAIN`, `ADMIN_EMAIL`,
+`WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`).
 
 See logs: Cloudflare dashboard → Workers & Pages → ltrainer → **Logs**.
 
@@ -134,7 +167,11 @@ See logs: Cloudflare dashboard → Workers & Pages → ltrainer → **Logs**.
 
 | What | Where |
 |---|---|
-| Worker entry: Access gate for `/admin`, daily cron | `workers/app.ts` |
+| Worker entry: Access gate for `/admin`, crons | `workers/app.ts` |
+| Reminder timing rules (pure) | `app/lib/reminders.ts` |
+| Reminder job, sending (email / WhatsApp API) | `app/lib/db/reminders.ts`, `app/lib/db/delivery.ts` |
+| Email / WhatsApp API senders | `app/lib/email.ts`, `app/lib/whatsapp.ts` |
+| Monthly report queries | `app/lib/db/reports.ts` |
 | Access JWT verification | `app/lib/auth.server.ts` |
 | **Credit rules** (consume, refund, reservation, late cancel, trial) | `app/lib/credits.ts` |
 | Weekly slots → sessions generator | `app/lib/generator.ts` |
@@ -154,22 +191,40 @@ written to `credit_events`.
 **Trial flow.** You book a first-timer into a class and it's marked *Free trial*. A health declaration is created
 and you get a one-tap **WhatsApp** button with the signing link prefilled (Spanish). Today shows whether it's
 signed. After the class, Today shows **Call after trial** until you tap *Called*.
-(Fully automatic WhatsApp sending arrives with phase 4.)
 
 **Messages.** Messages tab, or "Message participants" on a class, or "Send message" on a client.
 Choose who: one class (optionally its waitlist), everyone training on a day, one client, all active clients,
 a status (e.g. leads), clients with few classes left, or clients who haven't trained lately. Start from a
 Spanish template (class cancelled, time changed, reminder, rain, holiday…) or write your own; `{nombre}`,
 `{clase}`, `{fecha}`, `{hora}`, `{lugar}`, `{clases_restantes}`, `{negocio}` are filled in for each person.
-Then tap **Send** per person: WhatsApp opens with the text ready, and Ltrainer records who got it.
+Choose **WhatsApp**, **Email** or both. Email goes out by itself to everyone with an address. For
+WhatsApp, tap **Send** per person: WhatsApp opens with the text ready, and Ltrainer records who got it.
 Cancelling a class offers this automatically, pre-filled with "clase cancelada". A version addressed to
 everyone ("¡Hola a todos!") is shown for pasting into a WhatsApp group. Everything is stored in
-`notifications` / `notification_recipients`. Phase 4 adds the `whatsapp_api` channel (automatic sending
-through the WhatsApp Business API) on the same tables.
+`notifications` / `notification_recipients`.
 
-**Daily job.** At 03:00 Montevideo (06:00 UTC) the Worker marks expired packs and creates sessions for the
-next 8 weeks. It's idempotent, so running it twice changes nothing. Calendar → *Generate next 8 weeks* does the same.
+**Automatic reminders.** Every 15 minutes the Worker prepares, once per booking: a **day-before** reminder
+(after 19:00 by default) and an **N-hours-before** reminder (2h by default, skipped if they booked inside
+that window), plus once per pack a **"¿Renovamos?"** message when it has 2 or fewer classes left or ends
+within 3 days (only 10:00–21:00, never with auto-renew). Clients with an email get it by email automatically.
+WhatsApp goes automatically if the WhatsApp API is connected; otherwise clients without email show up on
+**Today → Reminders to send** for one tap each (dropped once the class starts). All on/off and times in Settings.
+
+**Renewals and payments.** Each pack is *paid* or *payment due* (untick "Paid now" when assigning).
+**Renew** (on the pack, or one tap on Today's "few sessions left" / "expiring" alerts) creates the same plan
+at today's price starting the day after the current one ends. **Auto-renew** does it by itself when a pack
+is used up or ends, and marks the new one *payment due*. Today lists **Payment due** with a one-tap **Paid**.
+A payment-due pack can be booked against (so fixed clients don't lose their spot); collect and tap Paid.
+
+**Reports.** Products → Reports: per month, net income (paid minus refunds, vs last month), income by plan,
+promo discounts, payment due, classes held, show-up rate, late cancels, group fill rate per time slot,
+attendance by class type, clients who trained, new clients, and trial → pack conversion.
+
+**Daily job.** At 03:00 Montevideo (06:00 UTC) the Worker auto-renews, marks expired packs and creates sessions
+for the next 8 weeks. It's idempotent, so running it twice changes nothing. Calendar → *Generate next 8 weeks*
+generates sessions on demand. Test the crons locally while `npm run dev` runs:
+`curl "http://localhost:5173/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*"`.
 
 **Later phases.** Payments (phase 3) will call `assignProduct()` in `app/lib/db/clientProducts.ts`,
 which already records list price, paid price and promotion on each pack. The client app (phase 2) will
-live at `/` and reuse `bookClient()` / `cancelBooking()`.
+live at `/` and reuse `bookClient()` / `cancelBooking()` (a web page, not a store app).

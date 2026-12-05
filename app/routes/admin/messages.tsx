@@ -54,12 +54,18 @@ export default function Messages({ loaderData: d }: Route.ComponentProps) {
                 <span className="block truncate text-xs text-mute" lang="es">
                   {n.template}
                 </span>
-                <span className="text-xs text-mute">{formatDateTime(n.created_at)}</span>
+                <span className="text-xs text-mute">
+                  {formatDateTime(n.created_at)}
+                  {n.kind !== "manual" ? ` · ${t.messages.kind[n.kind]}` : ""}
+                </span>
               </span>
               <span className="text-right">
-                <span className={`num block text-lg ${n.pending ? "text-warn" : "text-chalk"}`}>
-                  {n.sent}/{n.total - n.skipped}
-                </span>
+                {n.sent + n.pending > 0 && (
+                  <span className={`num block text-lg ${n.pending ? "text-warn" : "text-chalk"}`}>
+                    {n.sent}/{n.sent + n.pending}
+                  </span>
+                )}
+                {n.send_email === 1 && <span className="num block text-xs text-mute">✉ {n.emailed}</span>}
               </span>
             </Link>
           ))}

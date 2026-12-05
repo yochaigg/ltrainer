@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { data, Form, Link, useFetcher } from "react-router";
 import { HealthSend } from "~/components/booking";
-import { bookingTone, Empty, Field, FormError, PageHeader, Panel, Pill, Section, Stat, SubmitButton } from "~/components/ui";
+import { bookingTone, Check, Empty, Field, FormError, PageHeader, Panel, Pill, Section, Stat, SubmitButton } from "~/components/ui";
 import { clientBookings, trialEligible } from "~/lib/db/bookings";
 import { assignProduct, listClientProducts } from "~/lib/db/clientProducts";
 import { clientStats, getClient, pauseAlerts } from "~/lib/db/clients";
@@ -88,6 +88,8 @@ export async function action({ request, params }: Route.ActionArgs) {
       price_cents: p.data.price,
       notes: p.data.notes,
       today: todayLocal(new Date(), settings.timezone),
+      paid: p.data.paid,
+      auto_renew: p.data.auto_renew,
     });
   } catch (e) {
     return data({ errors: {}, error: (e as Error).message }, { status: 400 });
@@ -297,7 +299,12 @@ function PackLine({ p }: { p: Pack }) {
           {t.pack.validThrough} {lastDay}
           {p.reserved ? ` · ${t.pack.reserved(p.reserved)}` : ""}
         </span>
-        {p.status !== "active" && <Pill tone={p.status === "paused" ? "warn" : "mute"}>{t.status.pack[p.status]}</Pill>}
+        <span className="mt-1 flex flex-wrap gap-1.5 empty:hidden">
+          {p.status !== "active" && <Pill tone={p.status === "paused" ? "warn" : "mute"}>{t.status.pack[p.status]}</Pill>}
+          {p.payment_status === "due" && p.status !== "cancelled" && <Pill tone="bad">{t.pack.paymentDue}</Pill>}
+          {p.auto_renew === 1 && <Pill tone="chalk">↻ {t.pack.autoRenew}</Pill>}
+          {p.renewed_to_id && <Pill tone="mute">{t.pack.renewed}</Pill>}
+        </span>
       </span>
       <span className="text-right">
         <span className={`num block text-2xl font-semibold ${p.sessions_left !== null && p.sessions_left <= 2 ? "text-warn" : "text-chalk"}`}>
@@ -430,6 +437,10 @@ function AssignForm({
         <Field label={t.clients.notes} error={e.notes}>
           <input name="notes" className="field" />
         </Field>
+        <div className="hair">
+          <Check name="paid" label={t.pack.paidNow} help={t.pack.paidNowHelp} defaultChecked />
+          <Check name="auto_renew" label={t.pack.autoRenew} help={t.pack.autoRenewHelp} />
+        </div>
         <SubmitButton primary className="w-full">
           {t.common.save} · {formatMoney(price)}
         </SubmitButton>

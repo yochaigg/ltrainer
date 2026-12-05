@@ -24,6 +24,7 @@ export default [
     route("promotions", "routes/admin/promotions.tsx"),
     route("promotions/:id", "routes/admin/promotion-form.tsx"),
     route("credits", "routes/admin/credits.tsx"),
+    route("reports", "routes/admin/reports.tsx"),
     route("messages", "routes/admin/messages.tsx"),
     route("messages/new", "routes/admin/message-new.tsx"),
     route("messages/:id", "routes/admin/message.tsx"),

@@ -129,9 +129,11 @@ export function SubmitButton({
   value,
   confirm,
   danger,
+  quiet,
 }: {
   children: ReactNode;
   primary?: boolean;
+  quiet?: boolean;
   className?: string;
   name?: string;
   value?: string;
@@ -149,7 +151,7 @@ export function SubmitButton({
       onClick={(e) => {
         if (confirm && !window.confirm(confirm)) e.preventDefault();
       }}
-      className={`btn ${primary ? "btn-primary" : ""} ${danger ? "btn-danger" : ""} ${className}`}
+      className={`btn ${primary ? "btn-primary" : ""} ${danger ? "btn-danger" : ""} ${quiet ? "btn-quiet" : ""} ${className}`}
     >
       {busy ? "…" : children}
     </button>

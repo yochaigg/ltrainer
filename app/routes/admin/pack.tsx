@@ -1,4 +1,4 @@
-import { data, Form } from "react-router";
+import { data, Form, Link } from "react-router";
 import { Empty, Field, FormError, PageHeader, Panel, Pill, Section, Stat, SubmitButton } from "~/components/ui";
 import { suggestedRefundCents } from "~/lib/credits";
 import {
@@ -7,7 +7,10 @@ import {
   creditLedger,
   editClientProduct,
   getClientProduct,
+  renewPack,
+  setAutoRenew,
   setPackPaused,
+  setPaymentStatus,
 } from "~/lib/db/clientProducts";
 import { getClient } from "~/lib/db/clients";
 import { getSettings } from "~/lib/db/settings";
@@ -68,6 +71,19 @@ export async function action({ request, params }: Route.ActionArgs) {
       await adjustCredits(database, pack.id, p.data.delta, p.data.reason);
       return redirectOk(back, t.common.saved);
     }
+    if (intent === "paid" || intent === "due") {
+      await setPaymentStatus(database, pack.id, intent);
+      if (fd.get("stay") === "1") return { form: null, errors: {}, error: null }; // one-tap from Today
+      return redirectOk(back, t.common.saved);
+    }
+    if (intent === "auto_on" || intent === "auto_off") {
+      await setAutoRenew(database, pack.id, intent === "auto_on");
+      return redirectOk(back, t.common.saved);
+    }
+    if (intent === "renew_paid" || intent === "renew_due") {
+      const id = await renewPack(database, pack.id, { paid: intent === "renew_paid", tz: settings.timezone });
+      return redirectOk(`/admin/packs/${id}`, t.pack.renewed);
+    }
     if (intent === "pause" || intent === "resume") {
       await setPackPaused(database, pack.id, intent === "pause");
       return redirectOk(back, t.common.saved);
@@ -110,6 +126,61 @@ export default function PackPage({ loaderData: d, actionData }: Route.ComponentP
         <Stat label={t.pack.paid} value={formatMoney(paid)} sub={p.price_cents !== paid ? `${t.pack.listPrice} ${formatMoney(p.price_cents)}` : undefined} />
         <Stat label={t.pack.refunded} value={formatMoney(p.refunded_cents)} sub={p.refund_reason ?? undefined} />
       </div>
+
+      <Section title={t.pack.paymentRenewal}>
+        <FormError error={err("paid") || err("due") || err("auto_on") || err("auto_off") || err("renew_paid") || err("renew_due")} />
+        <Panel>
+          <Form method="post" className="flex min-h-[60px] items-center gap-3 px-4 py-2">
+            <span className="min-w-0 flex-1">
+              {p.payment_status === "due" ? (
+                <Pill tone="bad">{t.pack.paymentDue}</Pill>
+              ) : (
+                <span className="text-sm text-soft">{p.paid_at ? t.pack.paidOn(formatDateTime(p.paid_at)) : t.pack.paid}</span>
+              )}
+            </span>
+            {p.status !== "cancelled" &&
+              (p.payment_status === "due" ? (
+                <SubmitButton primary name="intent" value="paid">
+                  {t.pack.markPaid}
+                </SubmitButton>
+              ) : (
+                <SubmitButton quiet name="intent" value="due">
+                  {t.pack.markDue}
+                </SubmitButton>
+              ))}
+          </Form>
+          {p.renewed_to_id ? (
+            <Link to={`/admin/packs/${p.renewed_to_id}`} className="flex min-h-[56px] items-center px-4 text-sm font-medium text-chalk underline-offset-4 active:bg-raise">
+              ↻ {t.pack.renewedTo} →
+            </Link>
+          ) : (
+            p.status !== "cancelled" && (
+              <>
+                <Form method="post" className="flex min-h-[60px] items-center gap-3 px-4 py-2">
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-sm text-chalk">{p.auto_renew ? t.pack.autoRenewOn : t.pack.autoRenewOff}</span>
+                    <span className="block text-xs text-mute">{t.pack.autoRenewHelp}</span>
+                  </span>
+                  <SubmitButton quiet name="intent" value={p.auto_renew ? "auto_off" : "auto_on"}>
+                    {p.auto_renew ? t.pack.turnOff : t.pack.turnOn}
+                  </SubmitButton>
+                </Form>
+                <Form method="post" className="space-y-3 px-4 py-3">
+                  <p className="text-xs text-mute">{t.pack.renewHelp}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <SubmitButton primary name="intent" value="renew_paid">
+                      {t.pack.renewPaid}
+                    </SubmitButton>
+                    <SubmitButton name="intent" value="renew_due">
+                      {t.pack.renewDue}
+                    </SubmitButton>
+                  </div>
+                </Form>
+              </>
+            )
+          )}
+        </Panel>
+      </Section>
 
       {editable && p.sessions_left !== null && (
         <Section title={t.pack.adjust}>

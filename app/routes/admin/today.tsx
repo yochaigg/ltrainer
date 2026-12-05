@@ -2,9 +2,10 @@ import { Link, useFetcher } from "react-router";
 import { BookingLine, HealthSend } from "~/components/booking";
 import { Empty, PageHeader, Panel, Pill, Section, TypeBar } from "~/components/ui";
 import { getSettings } from "~/lib/db/settings";
+import { pendingAutoMessages } from "~/lib/db/reminders";
 import { todayData } from "~/lib/db/today";
 import { db, publicBase } from "~/lib/env.server";
-import { formatPhone, whatsappLink } from "~/lib/format";
+import { formatMoney, formatPhone, whatsappLink } from "~/lib/format";
 import { es, t } from "~/lib/i18n";
 import { formatDateTime, formatLocalDate, formatShortDate, localDate, localTime } from "~/lib/time";
 import type { Route } from "./+types/today";
@@ -17,6 +18,7 @@ export async function loader({ request }: Route.LoaderArgs) {
   const d = await todayData(database, new Date(), settings.timezone);
   return {
     ...d,
+    reminders: await pendingAutoMessages(database),
     lateCancelHours: settings.late_cancel_hours,
     businessName: settings.business_name,
     publicBase: publicBase(request, settings.public_base_url),
@@ -27,7 +29,7 @@ export async function loader({ request }: Route.LoaderArgs) {
 export default function Today({ loaderData: d }: Route.ComponentProps) {
   const a = d.alerts;
   const alertCount =
-    a.unpaid.length + a.lowPacks.length + a.expiring.length + a.inactive.length + a.fixedNoCredit.length;
+    a.unpaid.length + a.paymentDue.length + a.lowPacks.length + a.expiring.length + a.inactive.length + a.fixedNoCredit.length;
 
   return (
     <>
@@ -40,6 +42,20 @@ export default function Today({ loaderData: d }: Route.ComponentProps) {
           </Link>
         }
       />
+
+      {d.reminders.length > 0 && (
+        <Section title={t.today.remindersReady}>
+          <p className="-mt-1 mb-2 text-xs text-mute">{t.today.remindersHelp}</p>
+          <Panel>
+            {d.reminders.map((r) => (
+              <Link key={r.id} to={`/admin/messages/${r.id}`} className="flex min-h-[56px] items-center gap-3 px-4 py-2 active:bg-raise">
+                <span className="min-w-0 flex-1 truncate text-sm text-chalk">{r.audience_label}</span>
+                <span className="pill text-warn">{t.today.toSend(r.pending)}</span>
+              </Link>
+            ))}
+          </Panel>
+        </Section>
+      )}
 
       {d.followups.length > 0 && (
         <Section title={t.today.followups}>
@@ -147,6 +163,19 @@ export default function Today({ loaderData: d }: Route.ComponentProps) {
                 ))}
               </AlertGroup>
             )}
+            {a.paymentDue.length > 0 && (
+              <AlertGroup title={t.today.paymentDue} tone="bad">
+                {a.paymentDue.map((p) => (
+                  <AlertRow
+                    key={p.id}
+                    to={`/admin/packs/${p.id}`}
+                    name={p.full_name}
+                    detail={`${p.product_name} · ${formatMoney(p.amount)}`}
+                    action={<PackButton id={p.id} intent="paid" label={t.today.markPaid} primary />}
+                  />
+                ))}
+              </AlertGroup>
+            )}
             {a.fixedNoCredit.length > 0 && (
               <AlertGroup title={t.today.fixedNoCredit} tone="bad">
                 {a.fixedNoCredit.map((f) => (
@@ -163,6 +192,8 @@ export default function Today({ loaderData: d }: Route.ComponentProps) {
                     name={p.full_name}
                     detail={p.product_name}
                     value={String(p.sessions_left)}
+                    wa={p.phone ? whatsappLink(p.phone, es.whatsapp.lowCredits(p.full_name.split(" ")[0], p.sessions_left ?? 0)) : undefined}
+                    action={<PackButton id={p.id} intent="renew_due" label={t.today.renew} />}
                   />
                 ))}
               </AlertGroup>
@@ -175,6 +206,7 @@ export default function Today({ loaderData: d }: Route.ComponentProps) {
                     to={`/admin/clients/${p.client_id}`}
                     name={p.full_name}
                     detail={`${p.product_name} · ${t.common.until} ${formatShortDate(new Date(Date.parse(p.expires_at) - 1).toISOString())}`}
+                    action={<PackButton id={p.id} intent="renew_due" label={t.today.renew} />}
                   />
                 ))}
               </AlertGroup>
@@ -210,7 +242,34 @@ function AlertGroup({ title, tone, children }: { title: string; tone: "bad" | "w
   );
 }
 
-function AlertRow({ to, name, detail, value, wa }: { to: string; name: string; detail: string; value?: string; wa?: string }) {
+/** One-tap pack action (mark paid / renew) that posts to the pack page. */
+function PackButton({ id, intent, label, primary }: { id: string; intent: string; label: string; primary?: boolean }) {
+  const fx = useFetcher();
+  return (
+    <fx.Form method="post" action={`/admin/packs/${id}`}>
+      {intent === "paid" && <input type="hidden" name="stay" value="1" />}
+      <button name="intent" value={intent} disabled={fx.state !== "idle"} className={`btn !px-3 text-xs ${primary ? "btn-primary" : ""}`}>
+        {fx.state !== "idle" ? "…" : label}
+      </button>
+    </fx.Form>
+  );
+}
+
+function AlertRow({
+  to,
+  name,
+  detail,
+  value,
+  wa,
+  action,
+}: {
+  to: string;
+  name: string;
+  detail: string;
+  value?: string;
+  wa?: string;
+  action?: React.ReactNode;
+}) {
   return (
     <div className="flex min-h-[52px] items-center gap-3 px-4 py-2">
       <Link to={to} className="min-w-0 flex-1">
@@ -223,6 +282,7 @@ function AlertRow({ to, name, detail, value, wa }: { to: string; name: string; d
           {t.common.whatsapp}
         </a>
       )}
+      {action}
     </div>
   );
 }

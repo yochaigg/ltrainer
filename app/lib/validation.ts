@@ -171,6 +171,8 @@ export const assignSchema = z.object({
   promotion_id: optId,
   price: optMoney,
   notes: optText(500),
+  paid: checkbox,
+  auto_renew: checkbox,
 });
 
 export const editPackSchema = z.object({
@@ -231,6 +233,18 @@ export const sessionSchema = z.object({
   notes: optText(1000),
 });
 
+const optEmailText = z
+  .string()
+  .optional()
+  .transform((s) => (s ?? "").trim().toLowerCase())
+  .refine((s) => s === "" || /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s), t.errors.invalid);
+/** WhatsApp template name as created in Meta: lowercase, digits, underscores. Empty = not used. */
+const waTemplate = z
+  .string()
+  .optional()
+  .transform((s) => (s ?? "").trim())
+  .refine((s) => s === "" || /^[a-z0-9_]{1,512}$/.test(s), t.errors.invalid);
+
 export const settingsSchema = z.object({
   business_name: reqText(80),
   late_cancel_hours: intIn(0, 168),
@@ -243,6 +257,18 @@ export const settingsSchema = z.object({
     .optional()
     .transform((s) => (s ?? "").trim().replace(/\/+$/, ""))
     .refine((s) => s === "" || /^https:\/\/[^\s/]+$/.test(s), t.errors.invalid),
+  reminder_day_before: checkbox,
+  reminder_day_before_time: trimmed.refine((s) => /^([01]\d|2[0-3]):[0-5]\d$/.test(s), t.errors.invalid),
+  reminder_hours_before: intIn(0, 12),
+  renewal_nudge: checkbox,
+  reminder_email: checkbox,
+  reminder_whatsapp: checkbox,
+  email_from: optEmailText,
+  email_reply_to: optEmailText,
+  wa_template_day_before: waTemplate,
+  wa_template_hours_before: waTemplate,
+  wa_template_renewal: waTemplate,
+  wa_template_language: trimmed.refine((s) => /^[a-z]{2}(_[A-Z]{2})?$/.test(s), t.errors.invalid),
 });
 
 export const healthSchema = z.object({

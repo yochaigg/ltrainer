@@ -18,6 +18,15 @@ export interface PackAlert {
   product_name: string;
   sessions_left: number | null;
   expires_at: string;
+  phone: string | null;
+}
+export interface PaymentDueAlert {
+  id: string;
+  client_id: string;
+  full_name: string;
+  product_name: string;
+  amount: number;
+  created_at: string;
 }
 export interface InactiveAlert {
   client_id: string;
@@ -85,22 +94,33 @@ export async function todayData(db: Db, now = new Date(), tz = "America/Montevid
 
   const lowPacks = await all<PackAlert>(
     db,
-    `SELECT cp.id, c.id AS client_id, c.full_name, p.name AS product_name, cp.sessions_left, cp.expires_at
+    `SELECT cp.id, c.id AS client_id, c.full_name, c.phone, p.name AS product_name, cp.sessions_left, cp.expires_at
      FROM client_products cp JOIN clients c ON c.id = cp.client_id JOIN products p ON p.id = cp.product_id
      WHERE cp.status = 'active' AND cp.sessions_left IS NOT NULL AND cp.sessions_left <= 2 AND cp.expires_at > ?
-       AND c.status != 'archived'
+       AND c.status != 'archived' AND cp.renewed_to_id IS NULL AND cp.auto_renew = 0
      ORDER BY cp.sessions_left, cp.expires_at`,
     nowIso,
   );
 
   const expiring = await all<PackAlert>(
     db,
-    `SELECT cp.id, c.id AS client_id, c.full_name, p.name AS product_name, cp.sessions_left, cp.expires_at
+    `SELECT cp.id, c.id AS client_id, c.full_name, c.phone, p.name AS product_name, cp.sessions_left, cp.expires_at
      FROM client_products cp JOIN clients c ON c.id = cp.client_id JOIN products p ON p.id = cp.product_id
      WHERE cp.status = 'active' AND cp.expires_at > ? AND cp.expires_at <= ? AND c.status != 'archived'
+       AND cp.renewed_to_id IS NULL AND cp.auto_renew = 0
+       AND (cp.sessions_left IS NULL OR cp.sessions_left > 2)
      ORDER BY cp.expires_at`,
     nowIso,
     localDayRangeUtc(addDays(today, 6), addDays(today, 7), tz).start, // expires within 5 full days
+  );
+
+  const paymentDue = await all<PaymentDueAlert>(
+    db,
+    `SELECT cp.id, c.id AS client_id, c.full_name, p.name AS product_name,
+       COALESCE(cp.paid_cents, cp.price_cents, 0) AS amount, cp.created_at
+     FROM client_products cp JOIN clients c ON c.id = cp.client_id JOIN products p ON p.id = cp.product_id
+     WHERE cp.payment_status = 'due' AND cp.status != 'cancelled'
+     ORDER BY cp.created_at`,
   );
 
   const inactive = await all<InactiveAlert>(
@@ -160,7 +180,7 @@ export async function todayData(db: Db, now = new Date(), tz = "America/Montevid
   return {
     today,
     sessions: sessions.map((s) => ({ ...s, bookings: bookings.filter((b) => b.session_id === s.id) })),
-    alerts: { unpaid, lowPacks, expiring, inactive: inactiveFiltered, fixedNoCredit },
+    alerts: { unpaid, paymentDue, lowPacks, expiring, inactive: inactiveFiltered, fixedNoCredit },
     trialsUpcoming,
     followups,
   };
