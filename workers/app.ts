@@ -1,8 +1,16 @@
 import { createRequestHandler } from "react-router";
-import { isCrossSiteWrite, isPublicPath, requireAdmin } from "../app/lib/auth.server";
-import { dailyJob, reminderJob } from "../app/lib/db/jobs";
-import { getSettings } from "../app/lib/db/settings";
-import { senders } from "../app/lib/senders.server";
+import {
+  createSession,
+  isCrossSiteWrite,
+  isPublicPath,
+  requireAdmin,
+  sessionCookie,
+  type AuthEnv,
+} from "../app/lib/auth.server";
+
+export { Scheduler } from "./scheduler";
+
+let clockChecked = false; // once per Worker instance
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -10,45 +18,48 @@ const requestHandler = createRequestHandler(
 );
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    if (!clockChecked) {
+      clockChecked = true;
+      ctx.waitUntil(env.SCHEDULER.get(env.SCHEDULER.idFromName("main")).ensure().catch((e) => console.error("scheduler", e)));
+    }
     const isPublic = isPublicPath(url.pathname);
 
     // Forms and data changes must come from this site's own pages.
     if (isCrossSiteWrite(request)) return plain("Forbidden", 403);
 
     // Single choke point, deny by default: every path except the public list needs
-    // a valid Cloudflare Access login (pages, .data requests and form posts alike).
+    // the admin login (pages, .data requests and form posts alike).
+    let renew = false;
     if (!isPublic) {
-      const auth = await requireAdmin(request, env);
+      const auth = await requireAdmin(request, env as unknown as AuthEnv);
       if (!auth.ok) {
-        console.warn("admin gate", auth.status, auth.error, url.pathname); // no token / PII logged
-        return plain(auth.status === 503 ? "Temporarily unavailable" : "Forbidden", auth.status);
+        // A page visit goes to the login form; data requests and posts just get refused.
+        if (request.method === "GET" && !url.pathname.endsWith(".data")) {
+          const next = encodeURIComponent(url.pathname + url.search);
+          return new Response(null, { status: 302, headers: { Location: `/login?next=${next}`, "Cache-Control": "no-store" } });
+        }
+        return plain(auth.status === 503 ? "Login not set up" : "Signed out. Reload the page to sign in again.", 401);
       }
+      renew = auth.renew;
     }
 
     const res = await requestHandler(request);
     const h = new Headers(res.headers);
     secure(h);
-    if (!isPublic || url.pathname.startsWith("/salud")) {
-      // Private pages: never cache, never index, never leak the URL (health-form token) to other sites.
+    // Keep you signed in while you use the app (sliding 30 days).
+    if (renew && !h.has("Set-Cookie")) h.append("Set-Cookie", sessionCookie(await createSession(env as unknown as AuthEnv)));
+    if (!isPublic || url.pathname.startsWith("/salud") || url.pathname.startsWith("/log")) {
+      // Private pages: never cache, never index.
       h.set("Cache-Control", "private, no-store");
       h.set("X-Robots-Tag", "noindex, nofollow");
-      h.set("Referrer-Policy", "no-referrer");
+      // Health-form links carry a private token: never send the URL anywhere.
+      h.set("Referrer-Policy", url.pathname.startsWith("/salud") ? "no-referrer" : "same-origin");
     }
     return new Response(res.body, { status: res.status, statusText: res.statusText, headers: h });
   },
 
-  // Cron Triggers: "0 6 * * *" = 03:00 Montevideo (daily job); "*/15 * * * *" = reminders.
-  async scheduled(controller, env, ctx) {
-    const work =
-      controller.cron === "0 6 * * *"
-        ? dailyJob(env.DB).then((r) => console.log("daily job", JSON.stringify(r)))
-        : getSettings(env.DB)
-            .then((s) => reminderJob(env.DB, senders(env, s)))
-            .then((r) => console.log("reminders", JSON.stringify(r)));
-    ctx.waitUntil(work.catch((e) => console.error("cron failed", controller.cron, e)));
-  },
 } satisfies ExportedHandler<Env>;
 
 function plain(text: string, status: number) {

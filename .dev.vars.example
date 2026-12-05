@@ -1,8 +1,6 @@
 # Copy to .dev.vars for local development (never commit .dev.vars).
+# development = no login locally. Online, the login uses the secrets set by `npm run setup:login`.
 ENVIRONMENT=development
-ACCESS_TEAM_DOMAIN=
-ACCESS_AUD=
-ADMIN_EMAIL=
 
 # Optional, to test automatic WhatsApp sending (never commit real values):
 # WHATSAPP_TOKEN=

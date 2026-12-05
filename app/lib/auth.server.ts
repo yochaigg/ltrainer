@@ -1,121 +1,143 @@
 /**
- * Cloudflare Access JWT verification.
- * Access sits in front of /admin and adds `Cf-Access-Jwt-Assertion`. We don't
- * trust it blindly: we verify the RS256 signature against the team's JWKS,
- * the audience (AUD tag), the issuer and expiry, and (optionally) the email.
+ * Admin login: your email + a password, checked by the app itself.
+ *
+ * Worker secrets (set with `npm run setup:login`, never committed):
+ *   ADMIN_EMAIL          the only account
+ *   ADMIN_PASSWORD_HASH  "pbkdf2$<iterations>$<salt b64url>$<hash b64url>" (the password itself is never stored)
+ *   SESSION_SECRET       random key that signs the login cookie
+ *
+ * The session is a signed cookie (HMAC-SHA256), valid 30 days and renewed while you use the app.
+ * Changing the password signs out every device (the signing key includes the password hash).
  */
 
-export interface AccessEnv {
-  ACCESS_TEAM_DOMAIN?: string; // e.g. "mytrainer.cloudflareaccess.com"
-  ACCESS_AUD?: string; // Application Audience (AUD) tag
-  ADMIN_EMAIL?: string; // optional extra check
-  ENVIRONMENT?: string; // "development" bypasses Access locally
+export interface AuthEnv {
+  ADMIN_EMAIL?: string;
+  ADMIN_PASSWORD_HASH?: string;
+  SESSION_SECRET?: string;
+  ENVIRONMENT?: string; // "development" skips the login locally
 }
 
-export type AuthResult = { ok: true; email: string } | { ok: false; status: number; error: string };
+export type AuthResult = { ok: true; email: string; renew: boolean } | { ok: false; status: number; error: string };
 
-interface Jwk extends JsonWebKey {
-  kid: string;
+export const SESSION_COOKIE = "__Host-lt_session";
+export const SESSION_DAYS = 30;
+const DAY = 86400_000;
+const enc = new TextEncoder();
+
+function b64url(bytes: ArrayBuffer | Uint8Array): string {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  let s = "";
+  for (const x of b) s += String.fromCharCode(x);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
-
-let jwksCache: { url: string; keys: Jwk[]; fetchedAt: number } | null = null;
-
-function b64urlDecode(s: string): Uint8Array<ArrayBuffer> {
-  const pad = s.length % 4 === 0 ? "" : "=".repeat(4 - (s.length % 4));
-  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + pad);
+function fromB64url(s: string): Uint8Array<ArrayBuffer> {
+  const bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4));
   const out = new Uint8Array(new ArrayBuffer(bin.length));
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return out;
 }
-
-function teamOrigin(domain: string): string {
-  const d = domain.replace(/^https?:\/\//, "").replace(/\/+$/, "");
-  return `https://${d}`;
+/** Constant-time string comparison. */
+function same(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let d = 0;
+  for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return d === 0;
 }
 
-async function getKeys(origin: string, fetchImpl: typeof fetch, force = false): Promise<Jwk[]> {
-  const url = `${origin}/cdn-cgi/access/certs`;
-  if (!force && jwksCache && jwksCache.url === url && Date.now() - jwksCache.fetchedAt < 3600_000) {
-    return jwksCache.keys;
-  }
-  const res = await fetchImpl(url);
-  if (!res.ok) throw new Error(`JWKS fetch failed: ${res.status}`);
-  const body = (await res.json()) as { keys: Jwk[] };
-  jwksCache = { url, keys: body.keys ?? [], fetchedAt: Date.now() };
-  return jwksCache.keys;
+// -- Password --
+
+export const PBKDF2_ITERATIONS = 60_000; // kept modest for the Workers CPU budget; logins are also rate-limited
+
+async function pbkdf2(password: string, salt: Uint8Array<ArrayBuffer>, iterations: number): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey("raw", enc.encode(password), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt, iterations }, key, 256);
+  return new Uint8Array(bits);
 }
 
-export async function verifyAccessJwt(
-  token: string,
-  env: AccessEnv,
-  opts: { now?: number; fetchImpl?: typeof fetch } = {},
-): Promise<AuthResult> {
-  const fetchImpl = opts.fetchImpl ?? fetch;
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
-    return { ok: false, status: 500, error: "Access is not configured (ACCESS_TEAM_DOMAIN / ACCESS_AUD)" };
-  }
-  const parts = token.split(".");
-  if (parts.length !== 3) return { ok: false, status: 403, error: "Malformed token" };
-  let header: { alg?: string; kid?: string };
-  let payload: { aud?: string | string[]; iss?: string; exp?: number; nbf?: number; email?: string };
-  try {
-    header = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[0])));
-    payload = JSON.parse(new TextDecoder().decode(b64urlDecode(parts[1])));
-  } catch {
-    return { ok: false, status: 403, error: "Malformed token" };
-  }
-  if (header.alg !== "RS256" || !header.kid) return { ok: false, status: 403, error: "Unsupported token" };
+export async function hashPassword(password: string, iterations = PBKDF2_ITERATIONS): Promise<string> {
+  const salt = new Uint8Array(new ArrayBuffer(16));
+  crypto.getRandomValues(salt);
+  return `pbkdf2$${iterations}$${b64url(salt)}$${b64url(await pbkdf2(password, salt, iterations))}`;
+}
 
-  const origin = teamOrigin(env.ACCESS_TEAM_DOMAIN);
-  let keys = await getKeys(origin, fetchImpl);
-  let jwk = keys.find((k) => k.kid === header.kid);
-  if (!jwk) {
-    keys = await getKeys(origin, fetchImpl, true); // keys rotate
-    jwk = keys.find((k) => k.kid === header.kid);
-  }
-  if (!jwk) return { ok: false, status: 403, error: "Unknown signing key" };
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
+  const [alg, iter, salt, hash] = stored.split("$");
+  const n = Number(iter);
+  if (alg !== "pbkdf2" || !Number.isInteger(n) || n < 1000 || n > 1_000_000 || !salt || !hash) return false;
+  const got = b64url(await pbkdf2(password, fromB64url(salt), n));
+  return same(got, hash);
+}
 
+// -- Session cookie --
+
+function configured(env: AuthEnv): env is Required<Pick<AuthEnv, "ADMIN_EMAIL" | "ADMIN_PASSWORD_HASH" | "SESSION_SECRET">> & AuthEnv {
+  return !!(env.ADMIN_EMAIL && env.ADMIN_PASSWORD_HASH && env.SESSION_SECRET && env.SESSION_SECRET.length >= 32);
+}
+export const loginConfigured = (env: AuthEnv) => configured(env);
+
+async function sign(env: AuthEnv, data: string): Promise<string> {
   const key = await crypto.subtle.importKey(
-    "jwk",
-    { kty: jwk.kty, n: jwk.n, e: jwk.e, alg: "RS256", ext: true },
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    "raw",
+    enc.encode(`${env.SESSION_SECRET}|${env.ADMIN_PASSWORD_HASH}`),
+    { name: "HMAC", hash: "SHA-256" },
     false,
-    ["verify"],
+    ["sign"],
   );
-  const valid = await crypto.subtle.verify(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    b64urlDecode(parts[2]),
-    new TextEncoder().encode(`${parts[0]}.${parts[1]}`),
-  );
-  if (!valid) return { ok: false, status: 403, error: "Bad signature" };
-
-  const now = Math.floor((opts.now ?? Date.now()) / 1000);
-  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
-  if (!aud.includes(env.ACCESS_AUD)) return { ok: false, status: 403, error: "Wrong audience" };
-  if (payload.iss !== origin) return { ok: false, status: 403, error: "Wrong issuer" };
-  if (!payload.exp || payload.exp < now - 30) return { ok: false, status: 403, error: "Token expired" };
-  if (payload.nbf && payload.nbf > now + 30) return { ok: false, status: 403, error: "Token not yet valid" };
-  const email = (payload.email ?? "").toLowerCase();
-  if (env.ADMIN_EMAIL && email !== env.ADMIN_EMAIL.toLowerCase()) {
-    return { ok: false, status: 403, error: "Not the admin" };
-  }
-  return { ok: true, email };
+  return b64url(await crypto.subtle.sign("HMAC", key, enc.encode(data)));
 }
 
-/** Gate for every /admin request (pages, data requests and form posts). */
-export async function requireAdmin(request: Request, env: AccessEnv): Promise<AuthResult> {
-  if (env.ENVIRONMENT === "development") return { ok: true, email: "dev@localhost" };
-  // Header set by Access; the CF_Authorization cookie carries the same signed JWT
-  // (used e.g. for /admin.data requests). Both are fully verified below.
-  const token = request.headers.get("Cf-Access-Jwt-Assertion") ?? readCookie(request, "CF_Authorization");
-  if (!token) return { ok: false, status: 403, error: "Missing Access token" };
-  try {
-    return await verifyAccessJwt(token, env);
-  } catch (e) {
-    return { ok: false, status: 503, error: (e as Error).message };
-  }
+/** Cookie value "v1.<expires ms>.<signature>". */
+export async function createSession(env: AuthEnv, now = Date.now()): Promise<string> {
+  const data = `v1.${now + SESSION_DAYS * DAY}`;
+  return `${data}.${await sign(env, data)}`;
 }
+
+export async function verifySession(value: string | null, env: AuthEnv, now = Date.now()): Promise<AuthResult> {
+  if (!configured(env)) return { ok: false, status: 503, error: "Login is not set up yet" };
+  if (!value) return { ok: false, status: 401, error: "Not signed in" };
+  const parts = value.split(".");
+  if (parts.length !== 3 || parts[0] !== "v1") return { ok: false, status: 401, error: "Bad session" };
+  const exp = Number(parts[1]);
+  if (!Number.isFinite(exp) || exp <= now || exp > now + (SESSION_DAYS + 1) * DAY) return { ok: false, status: 401, error: "Session expired" };
+  if (!same(parts[2], await sign(env, `${parts[0]}.${parts[1]}`))) return { ok: false, status: 401, error: "Bad session" };
+  return { ok: true, email: env.ADMIN_EMAIL.toLowerCase(), renew: exp - now < (SESSION_DAYS / 2) * DAY };
+}
+
+export function sessionCookie(value: string): string {
+  return `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_DAYS * 86400}`;
+}
+export function clearSessionCookie(): string {
+  return `${SESSION_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
+export function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get("Cookie") ?? "";
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
+  }
+  return null;
+}
+
+/** Gate for every private request (pages, data requests and form posts). */
+export async function requireAdmin(request: Request, env: AuthEnv, now = Date.now()): Promise<AuthResult> {
+  if (env.ENVIRONMENT === "development") return { ok: true, email: "dev@localhost", renew: false };
+  return verifySession(readCookie(request, SESSION_COOKIE), env, now);
+}
+
+/** Check the login form. Same answer for a wrong email or a wrong password. */
+export async function checkLogin(env: AuthEnv, email: string, password: string): Promise<boolean> {
+  if (!configured(env)) return false;
+  const passOk = await verifyPassword(password, env.ADMIN_PASSWORD_HASH); // always run: same timing either way
+  return passOk && same(email.trim().toLowerCase(), env.ADMIN_EMAIL.trim().toLowerCase());
+}
+
+/** Only send people back to pages of this app after login (no open redirects). */
+export function safeNext(next: string | null): string {
+  return next && /^\/admin(\/[A-Za-z0-9/_-]*)?(\?[A-Za-z0-9=&%_.-]*)?$/.test(next) ? next : "/admin";
+}
+
+// -- Paths --
 
 /**
  * Deny by default: everything needs the admin login EXCEPT these public paths.
@@ -126,6 +148,10 @@ export function isPublicPath(pathname: string): boolean {
   return (
     pathname === "/" ||
     pathname === "/_root.data" || // data request for "/"
+    pathname === "/login" ||
+    pathname === "/login.data" ||
+    pathname === "/logout" ||
+    pathname === "/__manifest" || // React Router's route list (page names only, no data)
     /^\/salud\/[A-Za-z0-9_-]{16,64}(\.data)?$/.test(pathname) || // health form (private token link)
     pathname === "/favicon.svg" ||
     pathname === "/favicon.ico" ||
@@ -141,17 +167,10 @@ export function isPublicPath(pathname: string): boolean {
 export function isCrossSiteWrite(request: Request): boolean {
   if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return false;
   const origin = request.headers.get("Origin");
-  if (origin && origin !== new URL(request.url).origin) return true;
   const site = request.headers.get("Sec-Fetch-Site");
   if (site && site !== "same-origin" && site !== "none") return true;
+  // "null" is sent by privacy settings (e.g. no-referrer pages); then Sec-Fetch-Site decides.
+  if (origin === "null") return site !== "same-origin";
+  if (origin && origin !== new URL(request.url).origin) return true;
   return false;
-}
-
-function readCookie(request: Request, name: string): string | null {
-  const header = request.headers.get("Cookie") ?? "";
-  for (const part of header.split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
-  }
-  return null;
 }

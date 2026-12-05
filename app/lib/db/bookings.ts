@@ -307,14 +307,22 @@ export async function cancelSession(
   cancelBookings: boolean,
   settings: CreditSettings,
 ) {
-  await run(db, "UPDATE sessions SET status = 'cancelled', cancelled_at = ? WHERE id = ?", new Date().toISOString(), sessionId);
+  const cancelledAt = new Date();
+  await run(db, "UPDATE sessions SET status = 'cancelled', cancelled_at = ? WHERE id = ?", cancelledAt.toISOString(), sessionId);
   if (!cancelBookings) return;
-  const rows = await all<{ id: string }>(
+  const rows = await all<{ id: string; status: string }>(
     db,
-    "SELECT id FROM bookings WHERE session_id = ? AND status != 'cancelled'",
+    "SELECT id, status FROM bookings WHERE session_id = ? AND status != 'cancelled'",
     sessionId,
   );
+  // Everyone gets their credit back (the class didn't happen), late cancels included.
   for (const b of rows) await setBookingStatus(db, b.id, "cancelled", settings);
+  // People who had already cancelled (late) weren't coming: date their change just before
+  // the class was cancelled so the "class cancelled" message doesn't go to them.
+  const earlier = rows.filter((b) => b.status === "late_cancel").map((b) => b.id);
+  for (const id of earlier) {
+    await run(db, "UPDATE bookings SET updated_at = ? WHERE id = ?", new Date(cancelledAt.getTime() - 1).toISOString(), id);
+  }
   await run(db, "DELETE FROM waitlist WHERE session_id = ? AND promoted = 0", sessionId);
 }
 

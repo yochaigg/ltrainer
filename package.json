@@ -15,7 +15,7 @@
     "db:migrate:remote": "wrangler d1 migrations apply ltrainer-db --remote",
     "db:seed": "wrangler d1 execute ltrainer-db --local --file=scripts/seed.sql",
     "setup:cloud": "node scripts/setup-cloud.mjs",
-    "setup:secrets": "node scripts/setup-secrets.mjs"
+    "setup:login": "node scripts/setup-login.mjs"
   },
   "dependencies": {
     "isbot": "^5.1.36",

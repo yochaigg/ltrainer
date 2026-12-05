@@ -24,21 +24,30 @@ export async function loader({ request }: Route.LoaderArgs) {
   const database = db();
   const settings = await getSettings(database);
   const email =
-    env.ENVIRONMENT === "development"
-      ? "dev (local)"
-      : (request.headers.get("Cf-Access-Authenticated-User-Email") ?? "");
+    env.ENVIRONMENT === "development" ? "dev (local)" : ((env as unknown as { ADMIN_EMAIL?: string }).ADMIN_EMAIL ?? "");
   const last = await lastReminderRun(database);
+  const clock = await env.SCHEDULER.get(env.SCHEDULER.idFromName("main"))
+    .status()
+    .catch(() => null);
   return {
     settings,
     email,
     conn: connectionStatus(env, settings),
     lastReminder: last?.created_at ?? null,
+    clock,
   };
 }
 
 export async function action({ request }: Route.ActionArgs) {
   const database = db();
-  const p = parseForm(settingsSchema, await request.formData());
+  const fd = await request.formData();
+  if (fd.get("intent") === "run_jobs") {
+    const stub = env.SCHEDULER.get(env.SCHEDULER.idFromName("main"));
+    await stub.ensure();
+    await stub.tick(new Date());
+    return redirectOk("/admin/settings", t.settings.ranNow);
+  }
+  const p = parseForm(settingsSchema, fd);
   if (!p.ok) return data({ errors: p.errors }, { status: 400 });
   const v = p.data;
   const sql =
@@ -231,6 +240,16 @@ export default function Settings({
                 defaultChecked={s.reminder_whatsapp}
               />
             </div>
+            <div className="flex min-h-[44px] items-center justify-between gap-3 text-xs text-mute">
+              <span>
+                {t.settings.lastCheck}: {d.clock?.lastRun ? formatDateTime(d.clock.lastRun) : "—"}
+                <br />
+                {t.settings.nextCheck}: {d.clock?.nextRun ? formatDateTime(d.clock.nextRun) : "—"}
+              </span>
+              <button form="run-jobs" className="btn !px-3 text-xs">
+                {t.settings.runNow}
+              </button>
+            </div>
             {d.lastReminder && (
               <p className="text-xs text-mute">
                 {t.settings.lastRun}: {formatDateTime(d.lastReminder)}
@@ -353,9 +372,17 @@ export default function Settings({
           {t.common.save}
         </SubmitButton>
       </Form>
-      <p className="mt-8 text-xs text-mute">
-        {t.settings.access} {d.email || "—"} · {s.timezone}
-      </p>
+      <Form method="post" id="run-jobs">
+        <input type="hidden" name="intent" value="run_jobs" />
+      </Form>
+      <div className="mt-8 flex items-center justify-between gap-3">
+        <p className="text-xs text-mute">
+          {t.settings.access} {d.email || "—"} · {s.timezone}
+        </p>
+        <Form method="post" action="/logout" reloadDocument>
+          <button className="btn btn-quiet !px-3 text-xs">{t.login.logout}</button>
+        </Form>
+      </div>
     </>
   );
 }

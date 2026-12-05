@@ -21,10 +21,17 @@
 			"migrations_dir": "migrations"
 		}
 	],
+	// No cron triggers: the free plan allows 5 per account and they're used by other projects.
+	// The jobs run from a Durable Object alarm every 15 minutes instead (workers/scheduler.ts).
 	"triggers": {
-		// 06:00 UTC = 03:00 America/Montevideo (UTC-3, no DST)
-		"crons": ["0 6 * * *", "*/15 * * * *"]
+		"crons": []
 	},
+	"durable_objects": {
+		"bindings": [{ "name": "SCHEDULER", "class_name": "Scheduler" }]
+	},
+	"migrations": [{ "tag": "v1", "new_sqlite_classes": ["Scheduler"] }],
+	"workers_dev": true,
+	"preview_urls": false,
 	// Email to clients (optional). Turn on Cloudflare Email Service for your domain
 	// (README → "Email to clients"), then remove the // on the 3 lines below and deploy.
 	// "send_email": [

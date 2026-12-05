@@ -2,10 +2,12 @@ import { type RouteConfig, index, route } from "@react-router/dev/routes";
 
 export default [
   index("routes/home.tsx"),
+  route("login", "routes/login.tsx", { caseSensitive: true }),
+  route("logout", "routes/logout.ts", { caseSensitive: true }),
   // Public, Spanish: health declaration signed by the client via a private link.
   route("salud/:token", "routes/health-form.tsx", { caseSensitive: true }),
 
-  // Admin (protected by Cloudflare Access + JWT check in workers/app.ts)
+  // Admin (login required: checked for every request in workers/app.ts)
   // caseSensitive: "/ADMIN" must not match (the Worker gate also denies by default).
   route("admin", "routes/admin/layout.tsx", { caseSensitive: true }, [
     index("routes/admin/today.tsx"),

@@ -1,10 +1,11 @@
 # Ltrainer
 
 Private training-management app for one trainer (Montevideo). Runs 100% on Cloudflare:
-a Worker (React Router, framework mode) + a D1 database + Cron Triggers (daily + every 15 minutes).
+a Worker (React Router, framework mode) + a D1 database + a Durable Object "clock" that runs the
+background jobs every 15 minutes (no cron triggers: the free plan's 5 per account are used by other projects).
 Clients don't install anything: they get WhatsApp messages and emails, and the few links (health form)
 open in their phone's browser. No App Store / Play Store.
-The admin lives at `/admin` and is protected by Cloudflare Access (only your email).
+The admin lives at `/admin` and has its own login page (your email + a password only you know).
 
 - Times are stored in UTC and shown in America/Montevideo. Weeks start Monday.
 - Money is stored as integer cents (UYU).
@@ -14,6 +15,10 @@ The admin lives at `/admin` and is protected by Cloudflare Access (only your ema
 
 ## What you need on your Windows PC (once)
 
+If PowerShell says "running scripts is disabled", run once:
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` (or type `npm.cmd` instead of `npm`).
+
+
 1. **Node.js 22 LTS**: download from https://nodejs.org and install with the defaults.
 2. **Git**: https://git-scm.com/download/win, install with the defaults.
 3. A free **Cloudflare account**.
@@ -22,7 +27,7 @@ Open **PowerShell** and get the code (replace the URL with your GitHub repo):
 
 ```powershell
 cd $HOME
-git clone https://github.com/<your-user>/ltrainer.git
+git clone https://github.com/yochaigg/ltrainer.git
 cd ltrainer
 npm install
 ```
@@ -67,44 +72,32 @@ Then save the database id in git:
 git add wrangler.jsonc; git commit -m "Set D1 database id"; git push
 ```
 
-At this point `/admin` answers **Forbidden**. That's expected: it stays locked until Access is set up (step 2).
+At this point `/admin` shows a **Sign in** page that says the login isn't set up yet. That's expected.
 
-### 2. Protect /admin with Cloudflare Access (dashboard clicks)
-
-1. Go to https://one.dash.cloudflare.com (Cloudflare **Zero Trust**). If it's your first time, pick a
-   **team name** (e.g. `ltrainer`) and the **Free** plan. Your team domain will be
-   `ltrainer.cloudflareaccess.com`.
-2. **Access → Applications → Add an application → Self-hosted**.
-3. **Application name**: `Ltrainer admin`. **Session duration**: `1 month`.
-4. **Add public hostname**: in **Domain**, type your Worker host
-   `ltrainer.<your-subdomain>.workers.dev`. In **Path**, type `admin`.
-   (Only `/admin` is protected. The health-form links `/salud/...` must stay public.)
-5. **Add a policy**: name `Only me`, **Action = Allow**, **Include → Emails** → your email.
-6. Login method: leave **One-time PIN** on (Cloudflare emails you a code).
-7. Save the application.
-8. Open the application again. On its **Overview / Basic information** copy the
-   **Application Audience (AUD) Tag** (a long hex string).
-9. Your **team domain** is under **Settings → Team name and domain** (`<team>.cloudflareaccess.com`).
-
-### 3. Give the Worker the Access settings (secrets)
+### 2. Choose your login (email + password)
 
 ```powershell
-npm run setup:secrets
+npm run setup:login
 ```
 
-It asks for the team domain, the AUD tag and your email, and stores them as Worker secrets
-(they are never committed). The Worker checks every /admin request itself: the token's signature
-against your team's public keys, the AUD tag, the issuer, expiry and your email.
+It asks for your email and a password (at least 10 characters, typed twice; nothing shows while you type).
+It stores three Worker secrets on Cloudflare (never in the project): your email, a scrambled hash of the
+password (the password itself is never stored) and a random key that signs the login cookie.
 
-Now open `https://ltrainer.<your-subdomain>.workers.dev/admin` on your phone, enter your email, type the
-PIN you receive, and you're in. Tip: "Add to Home Screen" makes it feel like an app.
+Now open `https://ltrainer.<your-subdomain>.workers.dev/admin` on your phone and sign in.
+You stay signed in for 30 days (renewed while you use the app). Tip: "Add to Home Screen" makes it feel like an app.
 
-### 4. Settings in the app
+- **Sign out**: Settings → Sign out.
+- **Forgot the password / want a new one**: run `npm run setup:login` again. That also signs out every device.
+- After 5 wrong tries the login pauses for 15 minutes.
+- Opening the site also starts the 15-minute background clock (Settings shows "Next" check).
+
+### 3. Settings in the app
 
 **Settings**: business name, late-cancel window (24h by default), no-show rule, free trial on/off,
 bank details, automatic reminders. Leave "Public URL" empty unless you add a custom domain.
 
-### 5. Email to clients (optional, recommended)
+### 4. Email to clients (optional, recommended)
 
 Reminders and messages can go out by email automatically. You need a domain of your own
 (e.g. `tuestudio.uy`) whose DNS is on Cloudflare.
@@ -119,7 +112,7 @@ Reminders and messages can go out by email automatically. You need a domain of y
 
 Until this is done everything still works: WhatsApp messages wait on **Today** for one tap each.
 
-### 6. WhatsApp Business API (optional, later)
+### 5. WhatsApp Business API (optional, later)
 
 Without it, WhatsApp is tap-to-send (Ltrainer opens WhatsApp with the text ready). To make WhatsApp
 reminders fully automatic you need a Meta WhatsApp Business account, a phone number for it, and
@@ -156,8 +149,8 @@ npm run db:migrate:remote     # Cloudflare (type y to confirm)
 
 New migrations go in `migrations/NNNN_name.sql` (plain SQL, never edit an applied one).
 
-Change a secret later: `npx wrangler secret put ACCESS_AUD` (or `ACCESS_TEAM_DOMAIN`, `ADMIN_EMAIL`,
-`WHATSAPP_TOKEN`, `WHATSAPP_PHONE_NUMBER_ID`).
+Change the login later: `npm run setup:login`. Other secrets: `npx wrangler secret put WHATSAPP_TOKEN`
+(or `WHATSAPP_PHONE_NUMBER_ID`).
 
 See logs: Cloudflare dashboard → Workers & Pages → ltrainer → **Logs**.
 
@@ -167,12 +160,13 @@ See logs: Cloudflare dashboard → Workers & Pages → ltrainer → **Logs**.
 
 | What | Where |
 |---|---|
-| Worker entry: Access gate for `/admin`, crons | `workers/app.ts` |
+| Worker entry: login gate (deny by default) | `workers/app.ts` |
+| Background clock (every 15 min + daily) | `workers/scheduler.ts`, `app/lib/schedule.ts` |
 | Reminder timing rules (pure) | `app/lib/reminders.ts` |
 | Reminder job, sending (email / WhatsApp API) | `app/lib/db/reminders.ts`, `app/lib/db/delivery.ts` |
 | Email / WhatsApp API senders | `app/lib/email.ts`, `app/lib/whatsapp.ts` |
 | Monthly report queries | `app/lib/db/reports.ts` |
-| Access JWT verification | `app/lib/auth.server.ts` |
+| Login: password check, signed session cookie, CSRF guard | `app/lib/auth.server.ts`, `app/routes/login.tsx` |
 | **Credit rules** (consume, refund, reservation, late cancel, trial) | `app/lib/credits.ts` |
 | Weekly slots → sessions generator | `app/lib/generator.ts` |
 | Timezone helpers | `app/lib/time.ts` |
@@ -220,10 +214,11 @@ A payment-due pack can be booked against (so fixed clients don't lose their spot
 promo discounts, payment due, classes held, show-up rate, late cancels, group fill rate per time slot,
 attendance by class type, clients who trained, new clients, and trial → pack conversion.
 
-**Daily job.** At 03:00 Montevideo (06:00 UTC) the Worker auto-renews, marks expired packs and creates sessions
-for the next 8 weeks. It's idempotent, so running it twice changes nothing. Calendar → *Generate next 8 weeks*
-generates sessions on demand. Test the crons locally while `npm run dev` runs:
-`curl "http://localhost:5173/cdn-cgi/handler/scheduled?cron=*/15+*+*+*+*"`.
+**Background jobs.** A Durable Object alarm (`workers/scheduler.ts`) wakes up every 15 minutes: it auto-renews,
+prepares and sends reminders. Once a day, from 03:00 Montevideo, it also marks expired packs and creates sessions
+for the next 8 weeks (idempotent: running it twice changes nothing). The clock starts itself on the first visit
+after a deploy. **Settings → Automatic reminders** shows the last and next check and has a **Run now** button.
+Calendar → *Generate next 8 weeks* generates sessions on demand.
 
 **Later phases.** Payments (phase 3) will call `assignProduct()` in `app/lib/db/clientProducts.ts`,
 which already records list price, paid price and promotion on each pack. The client app (phase 2) will

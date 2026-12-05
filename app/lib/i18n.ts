@@ -351,6 +351,16 @@ export const en = {
     history: "Messages",
     channel: { whatsapp_link: "WhatsApp (tap to send)", whatsapp_api: "WhatsApp (automatic)", email: "Email", in_app: "In app" },
   },
+  login: {
+    title: "Sign in",
+    email: "Email",
+    password: "Password",
+    submit: "Sign in",
+    wrong: "Wrong email or password.",
+    blocked: "Too many tries. Wait 15 minutes and try again.",
+    notSetUp: "The login isn't set up yet. On your PC, in the project folder, run: npm run setup:login",
+    logout: "Sign out",
+  },
   reports: {
     title: "Reports",
     net: "Net income",
@@ -435,6 +445,10 @@ export const en = {
     missingFrom: "Add a “Send from” address",
     seeReadme: "See README → Email to clients / WhatsApp API",
     lastRun: "Last reminder prepared",
+    lastCheck: "Last automatic check",
+    nextCheck: "Next",
+    runNow: "Run now",
+    ranNow: "Checked: reminders prepared and sent, sessions up to date.",
   },
   health: {
     title: "Health declaration",

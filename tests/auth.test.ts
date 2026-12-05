@@ -1,65 +1,96 @@
 import { describe, expect, it } from "vitest";
-import { requireAdmin, verifyAccessJwt, isPublicPath, isCrossSiteWrite } from "~/lib/auth.server";
+import { pbkdf2Sync, randomBytes } from "node:crypto";
+import {
+  checkLogin,
+  createSession,
+  hashPassword,
+  isCrossSiteWrite,
+  isPublicPath,
+  requireAdmin,
+  safeNext,
+  SESSION_COOKIE,
+  verifyPassword,
+  verifySession,
+} from "~/lib/auth.server";
 
-const b64url = (b: ArrayBuffer | Uint8Array) =>
-  Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
-
-async function setup() {
-  const kp = (await crypto.subtle.generateKey(
-    { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
-    true, ["sign", "verify"],
-  )) as CryptoKeyPair;
-  const jwk = (await crypto.subtle.exportKey("jwk", kp.publicKey)) as JsonWebKey;
-  const fetchImpl = (async () => new Response(JSON.stringify({ keys: [{ ...jwk, kid: "k1" }] }))) as unknown as typeof fetch;
-  const sign = async (payload: object, kid = "k1", key = kp.privateKey) => {
-    const h = b64url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", kid })));
-    const p = b64url(new TextEncoder().encode(JSON.stringify(payload)));
-    const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", key, new TextEncoder().encode(`${h}.${p}`));
-    return `${h}.${p}.${b64url(sig)}`;
+const DAY = 86400_000;
+async function env() {
+  return {
+    ADMIN_EMAIL: "Me@Example.com",
+    ADMIN_PASSWORD_HASH: await hashPassword("correct horse battery", 2000),
+    SESSION_SECRET: "x".repeat(40),
+    ENVIRONMENT: "production",
   };
-  return { sign, fetchImpl, kp };
 }
-const env = { ACCESS_TEAM_DOMAIN: "team.cloudflareaccess.com", ACCESS_AUD: "aud123", ADMIN_EMAIL: "me@example.com" };
-const now = Date.now();
-const good = { aud: ["aud123"], iss: "https://team.cloudflareaccess.com", exp: Math.floor(now / 1000) + 600, email: "me@example.com" };
+const withCookie = (v: string) => new Request("https://app.example/admin", { headers: { Cookie: `a=b; ${SESSION_COOKIE}=${v}` } });
 
-describe("Access JWT", () => {
-  it("accepts a valid token", async () => {
-    const { sign, fetchImpl } = await setup();
-    expect(await verifyAccessJwt(await sign(good), env, { fetchImpl })).toEqual({ ok: true, email: "me@example.com" });
+describe("password", () => {
+  it("hash + verify", async () => {
+    const h = await hashPassword("s3cret-pass", 2000);
+    expect(h.startsWith("pbkdf2$2000$")).toBe(true);
+    expect(await verifyPassword("s3cret-pass", h)).toBe(true);
+    expect(await verifyPassword("s3cret-pasS", h)).toBe(false);
+    expect(await verifyPassword("x", "garbage")).toBe(false);
   });
-  it("rejects wrong aud / iss / expired / other email", async () => {
-    const { sign, fetchImpl } = await setup();
-    for (const p of [
-      { ...good, aud: ["nope"] },
-      { ...good, iss: "https://evil.cloudflareaccess.com" },
-      { ...good, exp: Math.floor(now / 1000) - 3600 },
-      { ...good, email: "other@example.com" },
-    ]) {
-      expect((await verifyAccessJwt(await sign(p), env, { fetchImpl })).ok).toBe(false);
-    }
+  it("accepts hashes made by the setup script (node:crypto)", async () => {
+    const salt = randomBytes(16);
+    const hash = pbkdf2Sync("from-the-script", salt, 3000, 32, "sha256");
+    const stored = `pbkdf2$3000$${salt.toString("base64url")}$${hash.toString("base64url")}`;
+    expect(await verifyPassword("from-the-script", stored)).toBe(true);
   });
-  it("rejects a token signed by another key", async () => {
-    const { sign, fetchImpl } = await setup();
-    const other = await setup();
-    const forged = await sign(good, "k1", other.kp.privateKey);
-    expect(await verifyAccessJwt(forged, env, { fetchImpl })).toMatchObject({ ok: false, error: "Bad signature" });
+  it("login needs both the email (any case) and the password", async () => {
+    const e = await env();
+    expect(await checkLogin(e, " me@example.COM ", "correct horse battery")).toBe(true);
+    expect(await checkLogin(e, "other@example.com", "correct horse battery")).toBe(false);
+    expect(await checkLogin(e, "me@example.com", "wrong")).toBe(false);
+    expect(await checkLogin({}, "me@example.com", "correct horse battery")).toBe(false);
   });
-  it("rejects garbage and missing header; dev bypass only in development", async () => {
-    const { fetchImpl } = await setup();
-    expect((await verifyAccessJwt("a.b", env, { fetchImpl })).ok).toBe(false);
-    expect((await requireAdmin(new Request("https://x/admin"), env)).ok).toBe(false);
-    expect((await requireAdmin(new Request("https://x/admin"), { ...env, ENVIRONMENT: "production" })).ok).toBe(false);
+});
+
+describe("session", () => {
+  it("valid cookie passes, tampered / extended / expired / other secret fail", async () => {
+    const e = await env();
+    const now = Date.now();
+    const v = await createSession(e, now);
+    expect(await requireAdmin(withCookie(v), e, now)).toMatchObject({ ok: true, email: "me@example.com", renew: false });
+    const last = v.slice(-1) === "A" ? "B" : "A";
+    expect((await requireAdmin(withCookie(v.slice(0, -1) + last), e, now)).ok).toBe(false);
+    const [, exp, sig] = v.split(".");
+    expect((await requireAdmin(withCookie(`v1.${Number(exp) + DAY}.${sig}`), e, now)).ok).toBe(false);
+    expect((await requireAdmin(withCookie(v), e, now + 31 * DAY)).ok).toBe(false);
+    expect((await requireAdmin(withCookie(v), { ...e, SESSION_SECRET: "y".repeat(40) }, now)).ok).toBe(false);
+    expect((await requireAdmin(new Request("https://app.example/admin"), e, now)).ok).toBe(false);
+  });
+  it("changing the password signs everyone out", async () => {
+    const e = await env();
+    const v = await createSession(e);
+    expect((await verifySession(v, { ...e, ADMIN_PASSWORD_HASH: await hashPassword("new password!!", 2000) })).ok).toBe(false);
+  });
+  it("asks to renew in the second half of the 30 days", async () => {
+    const e = await env();
+    const now = Date.now();
+    const v = await createSession(e, now);
+    expect(await verifySession(v, e, now + 20 * DAY)).toMatchObject({ ok: true, renew: true });
+  });
+  it("not set up = refused; development = no login", async () => {
+    expect(await requireAdmin(new Request("https://x/admin"), { ENVIRONMENT: "production" })).toMatchObject({ ok: false, status: 503 });
     expect((await requireAdmin(new Request("https://x/admin"), { ENVIRONMENT: "development" })).ok).toBe(true);
   });
+  it("after login only goes back to admin pages", () => {
+    expect(safeNext("/admin/clients/abc?tab=1")).toBe("/admin/clients/abc?tab=1");
+    for (const bad of ["https://evil.example", "//evil.example", "/admin@evil", "/login", null]) expect(safeNext(bad)).toBe("/admin");
+  });
+});
+
+describe("paths", () => {
   it("deny by default: only a short list of paths is public", () => {
     const tok = "AbCdEf0123456789_-AbCdEf01234567";
-    for (const p of ["/", "/_root.data", `/salud/${tok}`, `/salud/${tok}.data`, "/favicon.svg", "/assets/root-AB12.js"]) {
+    for (const p of ["/", "/_root.data", "/login", "/login.data", "/logout", "/__manifest", `/salud/${tok}`, `/salud/${tok}.data`, "/favicon.svg", "/assets/root-AB12.js"]) {
       expect(isPublicPath(p), p).toBe(true);
     }
     for (const p of [
       "/admin", "/admin/clients", "/admin.data", "/ADMIN", "/Admin/clients", "/ADMIN/clients.data",
-      "/%61dmin", "/%61dmin/clients", "//admin", "/admin%2Fclients", "/salud/short", "/salud/../admin",
+      "/%61dmin", "/%61dmin/clients", "//admin", "/admin%2Fclients", "/salud/short", "/salud/../admin", "/LOGIN", "/login/x",
       `/SALUD/${tok}`, "/assets/../admin", "/anything-else", "/_root.data/../admin",
     ]) {
       expect(isPublicPath(p), p).toBe(false);
@@ -70,15 +101,9 @@ describe("Access JWT", () => {
     expect(isCrossSiteWrite(post({ Origin: "https://evil.example" }))).toBe(true);
     expect(isCrossSiteWrite(post({ "Sec-Fetch-Site": "cross-site" }))).toBe(true);
     expect(isCrossSiteWrite(post({ Origin: "https://app.example", "Sec-Fetch-Site": "same-origin" }))).toBe(false);
+    expect(isCrossSiteWrite(post({ Origin: "null", "Sec-Fetch-Site": "same-origin" }))).toBe(false); // no-referrer page
+    expect(isCrossSiteWrite(post({ Origin: "null", "Sec-Fetch-Site": "cross-site" }))).toBe(true);
+    expect(isCrossSiteWrite(post({ Origin: "null" }))).toBe(true); // can't tell: refuse
     expect(isCrossSiteWrite(new Request("https://app.example/admin", { headers: { Origin: "https://evil.example" } }))).toBe(false); // GET
-  });
-});
-
-describe("cookie fallback", () => {
-  it("a forged CF_Authorization cookie is still rejected", async () => {
-    const r = await requireAdmin(new Request("https://x/admin.data", { headers: { Cookie: "CF_Authorization=a.b.c" } }), {
-      ...env, ENVIRONMENT: "production",
-    });
-    expect(r.ok).toBe(false);
   });
 });
