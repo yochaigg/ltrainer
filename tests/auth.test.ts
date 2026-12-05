@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { requireAdmin, verifyAccessJwt, isAdminPath } from "~/lib/auth.server";
+import { requireAdmin, verifyAccessJwt, isPublicPath, isCrossSiteWrite } from "~/lib/auth.server";
 
 const b64url = (b: ArrayBuffer | Uint8Array) =>
   Buffer.from(b instanceof Uint8Array ? b : new Uint8Array(b)).toString("base64url");
@@ -52,12 +52,25 @@ describe("Access JWT", () => {
     expect((await requireAdmin(new Request("https://x/admin"), { ...env, ENVIRONMENT: "production" })).ok).toBe(false);
     expect((await requireAdmin(new Request("https://x/admin"), { ENVIRONMENT: "development" })).ok).toBe(true);
   });
-  it("admin paths", () => {
-    expect(isAdminPath("/admin")).toBe(true);
-    expect(isAdminPath("/admin/clients")).toBe(true);
-    expect(isAdminPath("/admin.data")).toBe(true);
-    expect(isAdminPath("/administrator")).toBe(false);
-    expect(isAdminPath("/salud/abc")).toBe(false);
+  it("deny by default: only a short list of paths is public", () => {
+    const tok = "AbCdEf0123456789_-AbCdEf01234567";
+    for (const p of ["/", "/_root.data", `/salud/${tok}`, `/salud/${tok}.data`, "/favicon.svg", "/assets/root-AB12.js"]) {
+      expect(isPublicPath(p), p).toBe(true);
+    }
+    for (const p of [
+      "/admin", "/admin/clients", "/admin.data", "/ADMIN", "/Admin/clients", "/ADMIN/clients.data",
+      "/%61dmin", "/%61dmin/clients", "//admin", "/admin%2Fclients", "/salud/short", "/salud/../admin",
+      `/SALUD/${tok}`, "/assets/../admin", "/anything-else", "/_root.data/../admin",
+    ]) {
+      expect(isPublicPath(p), p).toBe(false);
+    }
+  });
+  it("blocks cross-site form posts", () => {
+    const post = (h: Record<string, string>) => new Request("https://app.example/admin/clients", { method: "POST", headers: h });
+    expect(isCrossSiteWrite(post({ Origin: "https://evil.example" }))).toBe(true);
+    expect(isCrossSiteWrite(post({ "Sec-Fetch-Site": "cross-site" }))).toBe(true);
+    expect(isCrossSiteWrite(post({ Origin: "https://app.example", "Sec-Fetch-Site": "same-origin" }))).toBe(false);
+    expect(isCrossSiteWrite(new Request("https://app.example/admin", { headers: { Origin: "https://evil.example" } }))).toBe(false); // GET
   });
 });
 

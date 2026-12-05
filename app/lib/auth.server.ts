@@ -117,8 +117,34 @@ export async function requireAdmin(request: Request, env: AccessEnv): Promise<Au
   }
 }
 
-export function isAdminPath(pathname: string): boolean {
-  return pathname === "/admin" || pathname.startsWith("/admin/") || pathname.startsWith("/admin.");
+/**
+ * Deny by default: everything needs the admin login EXCEPT these public paths.
+ * (Never use a block-list here: the router matches paths case-insensitively and
+ * decodes %xx, so "/ADMIN" or "/%61dmin" would slip past a "/admin" check.)
+ */
+export function isPublicPath(pathname: string): boolean {
+  return (
+    pathname === "/" ||
+    pathname === "/_root.data" || // data request for "/"
+    /^\/salud\/[A-Za-z0-9_-]{16,64}(\.data)?$/.test(pathname) || // health form (private token link)
+    pathname === "/favicon.svg" ||
+    pathname === "/favicon.ico" ||
+    pathname === "/robots.txt" ||
+    /^\/assets\/[A-Za-z0-9._-]+$/.test(pathname) // built JS/CSS (normally served before the Worker)
+  );
+}
+
+/**
+ * Cross-site request forgery guard for anything that changes data.
+ * Browsers send Origin (and Sec-Fetch-Site) on form posts and fetches.
+ */
+export function isCrossSiteWrite(request: Request): boolean {
+  if (request.method === "GET" || request.method === "HEAD" || request.method === "OPTIONS") return false;
+  const origin = request.headers.get("Origin");
+  if (origin && origin !== new URL(request.url).origin) return true;
+  const site = request.headers.get("Sec-Fetch-Site");
+  if (site && site !== "same-origin" && site !== "none") return true;
+  return false;
 }
 
 function readCookie(request: Request, name: string): string | null {

@@ -1,17 +1,39 @@
 .DS_Store
-.env
+Thumbs.db
 /node_modules/
 *.tsbuildinfo
+npm-debug.log*
+/coverage/
 
 # React Router
 /.react-router/
 /build/
 
-# Cloudflare
+# Cloudflare (local database with client data lives in .wrangler/)
 .mf
 .wrangler
-.dev.vars*
 worker-configuration.d.ts
 
+# Secrets — never commit
+.env
+.env.*
+.dev.vars*
+*.pem
+*.key
+*.p12
+*.pfx
+secrets.*
+.claude/settings.local.json
+
+# Client data exports / backups — never commit
+*.sqlite
+*.sqlite3
+*.db
+*.csv
+*.xlsx
+/backups/
+/exports/
+
+# Allowed examples
 !.dev.vars.example
 !.env.example

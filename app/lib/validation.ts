@@ -280,6 +280,6 @@ export const healthSchema = z.object({
   consent: z.literal("on"),
   signature: z
     .string()
-    .startsWith("data:image/png;base64,")
-    .max(400_000),
+    .max(400_000)
+    .regex(/^data:image\/png;base64,[A-Za-z0-9+/]+=*$/),
 });
