@@ -60,3 +60,12 @@ describe("Access JWT", () => {
     expect(isAdminPath("/salud/abc")).toBe(false);
   });
 });
+
+describe("cookie fallback", () => {
+  it("a forged CF_Authorization cookie is still rejected", async () => {
+    const r = await requireAdmin(new Request("https://x/admin.data", { headers: { Cookie: "CF_Authorization=a.b.c" } }), {
+      ...env, ENVIRONMENT: "production",
+    });
+    expect(r.ok).toBe(false);
+  });
+});

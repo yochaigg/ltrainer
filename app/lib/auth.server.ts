@@ -106,7 +106,9 @@ export async function verifyAccessJwt(
 /** Gate for every /admin request (pages, data requests and form posts). */
 export async function requireAdmin(request: Request, env: AccessEnv): Promise<AuthResult> {
   if (env.ENVIRONMENT === "development") return { ok: true, email: "dev@localhost" };
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  // Header set by Access; the CF_Authorization cookie carries the same signed JWT
+  // (used e.g. for /admin.data requests). Both are fully verified below.
+  const token = request.headers.get("Cf-Access-Jwt-Assertion") ?? readCookie(request, "CF_Authorization");
   if (!token) return { ok: false, status: 403, error: "Missing Access token" };
   try {
     return await verifyAccessJwt(token, env);
@@ -117,4 +119,13 @@ export async function requireAdmin(request: Request, env: AccessEnv): Promise<Au
 
 export function isAdminPath(pathname: string): boolean {
   return pathname === "/admin" || pathname.startsWith("/admin/") || pathname.startsWith("/admin.");
+}
+
+function readCookie(request: Request, name: string): string | null {
+  const header = request.headers.get("Cookie") ?? "";
+  for (const part of header.split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0 && part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return null;
 }
