@@ -17,7 +17,7 @@
 			"binding": "DB",
 			"database_name": "ltrainer-db",
 			// Filled in by `npm run setup:cloud` (scripts/setup-cloud.mjs).
-			"database_id": "00000000-0000-0000-0000-000000000000",
+			"database_id": "f3f064b3-94f5-4ba7-9b19-2356146d24ec",
 			"migrations_dir": "migrations"
 		}
 	],
