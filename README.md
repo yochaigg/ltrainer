@@ -156,6 +156,17 @@ and you get a one-tap **WhatsApp** button with the signing link prefilled (Spani
 signed. After the class, Today shows **Call after trial** until you tap *Called*.
 (Fully automatic WhatsApp sending arrives with phase 4.)
 
+**Messages.** Messages tab, or "Message participants" on a class, or "Send message" on a client.
+Choose who: one class (optionally its waitlist), everyone training on a day, one client, all active clients,
+a status (e.g. leads), clients with few classes left, or clients who haven't trained lately. Start from a
+Spanish template (class cancelled, time changed, reminder, rain, holiday…) or write your own; `{nombre}`,
+`{clase}`, `{fecha}`, `{hora}`, `{lugar}`, `{clases_restantes}`, `{negocio}` are filled in for each person.
+Then tap **Send** per person: WhatsApp opens with the text ready, and Ltrainer records who got it.
+Cancelling a class offers this automatically, pre-filled with "clase cancelada". A version addressed to
+everyone ("¡Hola a todos!") is shown for pasting into a WhatsApp group. Everything is stored in
+`notifications` / `notification_recipients`. Phase 4 adds the `whatsapp_api` channel (automatic sending
+through the WhatsApp Business API) on the same tables.
+
 **Daily job.** At 03:00 Montevideo (06:00 UTC) the Worker marks expired packs and creates sessions for the
 next 8 weeks. It's idempotent, so running it twice changes nothing. Calendar → *Generate next 8 weeks* does the same.
 

@@ -35,8 +35,8 @@ export default function Today({ loaderData: d }: Route.ComponentProps) {
         kicker={formatLocalDate(d.today)}
         title={t.today.title}
         actions={
-          <Link to="/admin/calendar" className="btn">
-            {t.today.planWeek}
+          <Link to={`/admin/messages/new?type=day&ref=${d.today}`} className="btn">
+            {t.nav.messages}
           </Link>
         }
       />

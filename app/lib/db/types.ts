@@ -84,6 +84,7 @@ export interface Session {
   status: "scheduled" | "cancelled" | "completed";
   notes: string | null;
   created_at: string;
+  cancelled_at: string | null;
 }
 
 export interface Booking {

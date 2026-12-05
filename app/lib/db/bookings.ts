@@ -307,7 +307,7 @@ export async function cancelSession(
   cancelBookings: boolean,
   settings: CreditSettings,
 ) {
-  await run(db, "UPDATE sessions SET status = 'cancelled' WHERE id = ?", sessionId);
+  await run(db, "UPDATE sessions SET status = 'cancelled', cancelled_at = ? WHERE id = ?", new Date().toISOString(), sessionId);
   if (!cancelBookings) return;
   const rows = await all<{ id: string }>(
     db,
@@ -319,7 +319,7 @@ export async function cancelSession(
 }
 
 export async function reopenSession(db: Db, sessionId: string) {
-  await run(db, "UPDATE sessions SET status = 'scheduled' WHERE id = ?", sessionId);
+  await run(db, "UPDATE sessions SET status = 'scheduled', cancelled_at = NULL WHERE id = ?", sessionId);
 }
 
 // --------------------------------------------------------------- follow-up

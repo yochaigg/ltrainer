@@ -6,6 +6,7 @@ import { clientBookings, trialEligible } from "~/lib/db/bookings";
 import { assignProduct, listClientProducts } from "~/lib/db/clientProducts";
 import { clientStats, getClient, pauseAlerts } from "~/lib/db/clients";
 import { clientDeclarations } from "~/lib/db/health";
+import { clientMessages } from "~/lib/db/messages";
 import { getProduct, listProducts, listPromotions } from "~/lib/db/products";
 import { getSettings } from "~/lib/db/settings";
 import { db, publicBase, redirectOk } from "~/lib/env.server";
@@ -24,7 +25,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
   if (!client) throw data(t.common.notFound, { status: 404 });
   const settings = await getSettings(database);
   const today = todayLocal(new Date(), settings.timezone);
-  const [packs, bookings, stats, declarations, products, promotions, canTrial] = await Promise.all([
+  const [packs, bookings, stats, declarations, products, promotions, canTrial, messages] = await Promise.all([
     listClientProducts(database, client.id),
     clientBookings(database, client.id),
     clientStats(database, client.id, localDayRangeUtc(startOfMonth(today), today, settings.timezone).start),
@@ -32,6 +33,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     listProducts(database, { activeOnly: true }),
     listPromotions(database, { activeOnly: true }),
     trialEligible(database, client.id, settings.trial_enabled),
+    clientMessages(database, client.id, 10),
   ]);
   const now = new Date().toISOString();
   return {
@@ -44,6 +46,7 @@ export async function loader({ params, request }: Route.LoaderArgs) {
     products,
     promotions: promotions.filter((p) => promotionApplies(p, p.product_id ?? "", today).ok),
     canTrial,
+    messages,
     today,
     now,
     businessName: settings.business_name,
@@ -125,6 +128,9 @@ export default function ClientPage({ loaderData: d, actionData }: Route.Componen
             </a>
           </>
         )}
+        <Link to={`/admin/messages/new?type=client&ref=${c.id}`} className="btn">
+          {t.messages.messageClient}
+        </Link>
         {c.instagram_handle && (
           <a href={`https://instagram.com/${c.instagram_handle}`} target="_blank" rel="noreferrer" className="btn">
             @{c.instagram_handle}
@@ -224,6 +230,26 @@ export default function ClientPage({ loaderData: d, actionData }: Route.Componen
       <Section title={t.clients.past}>
         {d.past.length === 0 ? <Empty>{t.clients.noBookings}</Empty> : <BookingList rows={d.past} />}
       </Section>
+
+      {d.messages.length > 0 && (
+        <Section title={t.messages.history}>
+          <Panel>
+            {d.messages.map((m) => (
+              <Link key={m.id} to={`/admin/messages/${m.notification_id}`} className="block px-4 py-3">
+                <span className="flex items-center justify-between gap-2">
+                  <span className="text-xs text-mute">{formatDateTime(m.sent_at ?? m.created_at)}</span>
+                  <Pill tone={m.status === "sent" ? "good" : m.status === "pending" ? "warn" : "mute"}>
+                    {t.messages.status[m.status as keyof typeof t.messages.status]}
+                  </Pill>
+                </span>
+                <span className="mt-1 line-clamp-2 block text-sm text-soft" lang="es">
+                  {m.body}
+                </span>
+              </Link>
+            ))}
+          </Panel>
+        </Section>
+      )}
 
       <Form method="post" className="mt-2 flex flex-wrap items-center gap-3 text-sm text-mute">
         {alertsPaused ? (

@@ -16,6 +16,11 @@ const I = {
       <path d="M5 20c.8-3.8 3.6-6 7-6s6.2 2.2 7 6" />
     </>
   ),
+  messages: (
+    <>
+      <path d="M4 6h16v10H9l-5 4z" />
+    </>
+  ),
   products: (
     <>
       <path d="M4 8l8-4 8 4-8 4-8-4z" />
@@ -44,6 +49,12 @@ const TABS = [
     label: t.nav.clients,
     icon: I.clients,
     match: (p: string) => /^\/admin\/(clients|packs|health)/.test(p),
+  },
+  {
+    to: "/admin/messages",
+    label: t.nav.messages,
+    icon: I.messages,
+    match: (p: string) => p.startsWith("/admin/messages"),
   },
   {
     to: "/admin/products",
@@ -97,7 +108,7 @@ export default function AdminLayout() {
 
       {/* Mobile tab bar */}
       <nav
-        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-5 border-t border-line bg-ink/95 backdrop-blur md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-6 border-t border-line bg-ink/95 backdrop-blur md:hidden"
         style={{ paddingBottom: "env(safe-area-inset-bottom)" }}
       >
         {TABS.map((tab) => {
@@ -106,7 +117,7 @@ export default function AdminLayout() {
             <NavLink
               key={tab.to}
               to={tab.to}
-              className={`relative flex min-h-[60px] flex-col items-center justify-center gap-1 text-[0.6875rem] font-semibold ${
+              className={`relative flex min-h-[60px] min-w-0 flex-col items-center justify-center gap-1 text-[0.625rem] font-semibold ${
                 on ? "text-chalk" : "text-mute"
               }`}
             >

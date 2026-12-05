@@ -46,8 +46,11 @@ export async function action({ request, params }: Route.ActionArgs) {
   const settings = await getSettings(database);
 
   if (intent.data === "cancel") {
-    const all = formToObject(fd).cancel_bookings === "on";
-    await cancelSession(database, session.id, all, creditSettings(settings));
+    const form = formToObject(fd);
+    await cancelSession(database, session.id, form.cancel_bookings === "on", creditSettings(settings));
+    if (form.notify === "on" && session.booked > 0) {
+      return redirectOk(`/admin/messages/new?type=session&ref=${session.id}&tpl=class_cancelled`, t.messages.afterCancel);
+    }
     return redirectOk(`/admin/sessions/${session.id}`, t.status.session.cancelled);
   }
   if (intent.data === "reopen") {
@@ -90,6 +93,15 @@ export default function SessionPage({ loaderData: d, actionData }: Route.Compone
         <span className="text-mute">{[s.location, t.kind[s.kind], s.recurring_rule_id ? t.session.created_recurring : t.session.oneOff].filter(Boolean).join(" · ")}</span>
         {s.status === "cancelled" && <Pill tone="bad">{t.status.session.cancelled}</Pill>}
       </div>
+
+      {(s.booked > 0 || s.status === "cancelled") && (
+        <Link
+          to={`/admin/messages/new?type=session&ref=${s.id}${s.status === "cancelled" ? "&tpl=class_cancelled" : ""}`}
+          className="btn mb-6 w-full"
+        >
+          {t.messages.notifyParticipants}
+        </Link>
+      )}
 
       {s.status === "cancelled" && (
         <Form method="post" className="mb-6 flex items-center justify-between gap-3 rounded-md border border-line p-4">
@@ -178,6 +190,7 @@ export default function SessionPage({ loaderData: d, actionData }: Route.Compone
           <Form method="post" className="rounded-md border border-line p-4">
             <input type="hidden" name="intent" value="cancel" />
             <Check name="cancel_bookings" label={t.session.cancelAllBookings} defaultChecked />
+            {s.booked > 0 && <Check name="notify" label={`${t.messages.notifyParticipants} (WhatsApp)`} defaultChecked />}
             <SubmitButton danger confirm={t.common.confirm} className="mt-2">
               {t.session.cancelSession}
             </SubmitButton>
