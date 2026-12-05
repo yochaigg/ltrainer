@@ -425,6 +425,16 @@ export const es = {
       `¡Hola ${name}! Te ${left === 1 ? "queda 1 clase" : `quedan ${left} clases`} en tu pack. ¿Renovamos?`,
     missYou: (name: string) => `¡Hola ${name}! Hace unos días que no te veo, ¿todo bien? ¿Agendamos tu próxima clase?`,
   },
+  /** Automatic reminders (WhatsApp / email). {placeholders} are filled per client. */
+  reminders: {
+    dayBefore: "¡Hola {nombre}! Te recuerdo tu clase de {clase} mañana {fecha} a las {hora}{en_lugar}. Si no podés venir, avisame con tiempo. ¡Te espero!",
+    hoursBefore: "¡Hola {nombre}! Hoy a las {hora} tenés {clase}{en_lugar}. ¡Nos vemos en un rato! 💪",
+    renewal: "¡Hola {nombre}! Tu pack está por terminar ({clases_restantes_txt}). ¿Renovamos para que no pierdas tu lugar?",
+    subjectDayBefore: "Tu clase de mañana",
+    subjectHoursBefore: "Tu clase de hoy",
+    subjectRenewal: "¿Renovamos tu pack?",
+    subjectDefault: "Mensaje de {negocio}",
+  },
 };
 
 export const t = en;

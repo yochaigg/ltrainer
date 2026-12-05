@@ -1,6 +1,8 @@
 import { createRequestHandler } from "react-router";
 import { isAdminPath, requireAdmin } from "../app/lib/auth.server";
-import { dailyJob } from "../app/lib/db/jobs";
+import { dailyJob, reminderJob } from "../app/lib/db/jobs";
+import { getSettings } from "../app/lib/db/settings";
+import { senders } from "../app/lib/senders.server";
 
 const requestHandler = createRequestHandler(
   () => import("virtual:react-router/server-build"),
@@ -32,10 +34,14 @@ export default {
     return res;
   },
 
-  // Cron Trigger: "0 6 * * *" = 03:00 America/Montevideo.
-  async scheduled(_controller, env, ctx) {
-    ctx.waitUntil(
-      dailyJob(env.DB).then((r) => console.log("daily job", JSON.stringify(r))),
-    );
+  // Cron Triggers: "0 6 * * *" = 03:00 Montevideo (daily job); "*/15 * * * *" = reminders.
+  async scheduled(controller, env, ctx) {
+    const work =
+      controller.cron === "0 6 * * *"
+        ? dailyJob(env.DB).then((r) => console.log("daily job", JSON.stringify(r)))
+        : getSettings(env.DB)
+            .then((s) => reminderJob(env.DB, senders(env, s)))
+            .then((r) => console.log("reminders", JSON.stringify(r)));
+    ctx.waitUntil(work.catch((e) => console.error("cron failed", controller.cron, e)));
   },
 } satisfies ExportedHandler<Env>;

@@ -48,6 +48,11 @@ export interface ClientProduct {
   promotion_id: string | null;
   refunded_cents: number;
   refund_reason: string | null;
+  auto_renew: number;
+  renewed_to_id: string | null;
+  payment_status: "paid" | "due";
+  paid_at: string | null;
+  refunded_at: string | null;
 }
 
 export interface SessionType {

@@ -1,7 +1,10 @@
 import { DEFAULT_WEEKS, generateSessions, type RuleInput, type TypeInput } from "../generator";
 import { todayLocal } from "../time";
 import { bookClient } from "./bookings";
-import { expirePacks } from "./clientProducts";
+import { expirePacks, processAutoRenewals } from "./clientProducts";
+import { deliverPending, type Senders } from "./delivery";
+import { prepareReminders } from "./reminders";
+import { capabilities } from "../senders.server";
 import { all, stmt, tx, uid, type Db } from "./index";
 import { creditSettings, getSettings } from "./settings";
 
@@ -64,9 +67,23 @@ export async function generateUpcoming(db: Db, now = new Date(), weeks = DEFAULT
   return { created, autoBooked, notBooked };
 }
 
-/** Daily job (03:00 Montevideo): expire packs, then generate sessions. */
+/** Daily job (03:00 Montevideo): auto-renew, expire packs, then generate sessions. */
 export async function dailyJob(db: Db, now = new Date()) {
+  const settings = await getSettings(db);
+  const renewed = await processAutoRenewals(db, now, settings.timezone);
   const expired = await expirePacks(db, now.toISOString());
   const gen = await generateUpcoming(db, now);
-  return { expired, ...gen };
+  return { renewed, expired, ...gen };
+}
+
+/**
+ * Every 15 minutes: auto-renew packs that just ran out (so the next class can
+ * be booked), prepare due reminders, then send whatever can go automatically.
+ */
+export async function reminderJob(db: Db, x: Senders, now = new Date()) {
+  const settings = await getSettings(db);
+  const renewed = await processAutoRenewals(db, now, settings.timezone);
+  const prepared = await prepareReminders(db, now, capabilities(x));
+  const delivered = await deliverPending(db, x);
+  return { renewed, ...prepared, ...delivered };
 }

@@ -13,17 +13,19 @@ export interface Recipient {
   client_id: string;
   full_name: string;
   phone: string | null;
+  email?: string | null;
   vars: MessageVars;
+  waParams?: string[]; // WhatsApp API template variables
 }
 
-interface SessionInfo {
+export interface SessionInfo {
   session_id: string;
   starts_at: string;
   type_name: string;
   location: string | null;
 }
 
-function sessionVars(s: SessionInfo | undefined, tz: string): MessageVars {
+export function sessionVars(s: SessionInfo | undefined, tz: string): MessageVars {
   if (!s) return {};
   const d = localDate(s.starts_at, tz);
   const [, m, day] = d.split("-").map(Number);
@@ -43,7 +45,7 @@ export async function resolveAudience(
 ): Promise<{ label: string; recipients: Recipient[] }> {
   const tz = opts.tz ?? TZ;
   const now = (opts.now ?? new Date()).toISOString();
-  type Row = { client_id: string; full_name: string; phone: string | null; sessions_left: number | null };
+  type Row = { client_id: string; full_name: string; phone: string | null; email: string | null; sessions_left: number | null };
   // sessions_left = sum of active limited packs (null if none)
   const LEFT = `(SELECT SUM(cp.sessions_left) FROM client_products cp
      WHERE cp.client_id = c.id AND cp.status = 'active' AND cp.expires_at > ?) AS sessions_left`;
@@ -53,14 +55,14 @@ export async function resolveAudience(
 
   switch (a.type) {
     case "client": {
-      rows = await all<Row>(db, `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT} FROM clients c WHERE c.id = ?`, now, a.ref);
+      rows = await all<Row>(db, `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT} FROM clients c WHERE c.id = ?`, now, a.ref);
       label = rows[0]?.full_name ?? "—";
       break;
     }
     case "all": {
       rows = await all<Row>(
         db,
-        `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT} FROM clients c WHERE c.status = 'active' ORDER BY c.full_name`,
+        `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT} FROM clients c WHERE c.status = 'active' ORDER BY c.full_name`,
         now,
       );
       label = "All active clients";
@@ -70,7 +72,7 @@ export async function resolveAudience(
       const st = ["active", "paused", "lead", "archived"].includes(a.ref ?? "") ? a.ref! : "active";
       rows = await all<Row>(
         db,
-        `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT} FROM clients c WHERE c.status = ? ORDER BY c.full_name`,
+        `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT} FROM clients c WHERE c.status = ? ORDER BY c.full_name`,
         now,
         st,
       );
@@ -88,7 +90,7 @@ export async function resolveAudience(
       // Booked clients; for a cancelled session, also those whose booking was cancelled WITH the session.
       rows = await all<Row>(
         db,
-        `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT}
+        `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT}
          FROM bookings b JOIN clients c ON c.id = b.client_id
          WHERE b.session_id = ?
            AND (b.status IN ('booked','attended','no_show')
@@ -102,7 +104,7 @@ export async function resolveAudience(
       if (a.includeWaitlist) {
         const wl = await all<Row>(
           db,
-          `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT}
+          `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT}
            FROM waitlist w JOIN clients c ON c.id = w.client_id
            WHERE w.session_id = ? AND w.promoted = 0 ORDER BY w.created_at`,
           now,
@@ -121,7 +123,7 @@ export async function resolveAudience(
       const { start, end } = localDayRangeUtc(day, addDays(day, 1), tz);
       const list = await all<Row & SessionInfo>(
         db,
-        `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT},
+        `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT},
            s.id AS session_id, s.starts_at, s.location, t.name AS type_name
          FROM bookings b JOIN clients c ON c.id = b.client_id
          JOIN sessions s ON s.id = b.session_id JOIN session_types t ON t.id = s.session_type_id
@@ -145,7 +147,7 @@ export async function resolveAudience(
     case "low_credits": {
       rows = await all<Row>(
         db,
-        `SELECT c.id AS client_id, c.full_name, c.phone, ${LEFT} FROM clients c
+        `SELECT c.id AS client_id, c.full_name, c.phone, c.email, ${LEFT} FROM clients c
          WHERE c.status = 'active' AND EXISTS (
            SELECT 1 FROM client_products cp WHERE cp.client_id = c.id AND cp.status = 'active'
              AND cp.expires_at > ? AND cp.sessions_left IS NOT NULL AND cp.sessions_left <= 2)
@@ -159,7 +161,7 @@ export async function resolveAudience(
     case "inactive": {
       const list = await all<Row & { last: string | null; alert_days: number }>(
         db,
-        `SELECT c.id AS client_id, c.full_name, c.phone, c.alert_days, ${LEFT},
+        `SELECT c.id AS client_id, c.full_name, c.phone, c.email, c.alert_days, ${LEFT},
            (SELECT MAX(s.starts_at) FROM bookings b JOIN sessions s ON s.id = b.session_id
              WHERE b.client_id = c.id AND b.status = 'attended') AS last
          FROM clients c WHERE c.status = 'active' ORDER BY c.full_name`,
@@ -177,6 +179,7 @@ export async function resolveAudience(
       client_id: r.client_id,
       full_name: r.full_name,
       phone: r.phone,
+      email: r.email,
       vars: {
         nombre: firstName(r.full_name),
         nombre_completo: r.full_name,
@@ -188,17 +191,37 @@ export async function resolveAudience(
   };
 }
 
-/** Save a message and its personalised copies. Clients without a phone are marked skipped. */
-export async function createNotification(
-  db: Db,
-  n: { channel: Channel; audience: Audience; label: string; template: string; recipients: Recipient[] },
-): Promise<string> {
+export interface NewNotification {
+  channel: Channel;
+  audience: Audience;
+  label: string;
+  template: string;
+  recipients: Recipient[];
+  kind?: "manual" | "day_before" | "hours_before" | "renewal";
+  subject?: string | null;
+  whatsapp?: boolean; // default true
+  email?: boolean; // also email everyone who has an address
+  waTemplate?: string | null; // WhatsApp API template (channel whatsapp_api)
+  /** Tap-to-send WhatsApp is skipped for people who get the email (automatic reminders). */
+  skipTapIfEmailed?: boolean;
+  /** Extra statements to run in the same transaction (e.g. reminder_log rows). */
+  extra?: (notificationId: string) => D1PreparedStatement[];
+}
+
+/**
+ * Save a message and its personalised copies.
+ * WhatsApp status: pending / skipped (no phone, WhatsApp off, or covered by email).
+ * Email status: pending when email is on and the client has an address, else none.
+ */
+export async function createNotification(db: Db, n: NewNotification): Promise<string> {
   const id = uid();
+  const wa = n.whatsapp ?? true;
   await tx(db, [
     stmt(
       db,
-      `INSERT INTO notifications (id, channel, audience_type, audience_ref, audience_label, template, group_body)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO notifications (id, channel, audience_type, audience_ref, audience_label, template, group_body,
+         kind, subject, send_whatsapp, send_email, wa_template)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       n.channel,
       n.audience.type,
@@ -206,21 +229,40 @@ export async function createNotification(
       n.label,
       n.template,
       groupBody(n.template, n.recipients[0]?.vars ?? {}),
+      n.kind ?? "manual",
+      n.subject ?? null,
+      wa ? 1 : 0,
+      n.email ? 1 : 0,
+      n.waTemplate ?? null,
     ),
-    ...n.recipients.map((r) =>
-      stmt(
+    ...n.recipients.map((r) => {
+      const emailing = !!n.email && !!r.email;
+      const auto = n.channel === "whatsapp_api";
+      const [status, error] = !wa
+        ? (["skipped", emailing ? "email only" : "WhatsApp off"] as const)
+        : !r.phone
+          ? (["skipped", "no phone"] as const)
+          : emailing && n.skipTapIfEmailed && !auto
+            ? (["skipped", "sent by email"] as const)
+            : (["pending", null] as const);
+      return stmt(
         db,
-        `INSERT OR IGNORE INTO notification_recipients (id, notification_id, client_id, phone, body, status, error)
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT OR IGNORE INTO notification_recipients
+           (id, notification_id, client_id, phone, body, status, error, email, email_status, wa_params)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
         uid(),
         id,
         r.client_id,
         r.phone,
         renderTemplate(n.template, r.vars),
-        r.phone ? "pending" : "skipped",
-        r.phone ? null : "no phone",
-      ),
-    ),
+        status,
+        error,
+        r.email ?? null,
+        emailing ? "pending" : "none",
+        r.waParams ? JSON.stringify(r.waParams) : null,
+      );
+    }),
+    ...(n.extra?.(id) ?? []),
   ]);
   return id;
 }
@@ -239,7 +281,14 @@ export interface NotificationRow {
   template: string;
   group_body: string | null;
   created_at: string;
+  kind: "manual" | "day_before" | "hours_before" | "renewal";
+  subject: string | null;
+  send_whatsapp: number;
+  send_email: number;
+  wa_template: string | null;
   total: number;
+  emailed: number;
+  email_failed: number;
   sent: number;
   pending: number;
   skipped: number;
@@ -248,7 +297,9 @@ export interface NotificationRow {
 const COUNTS = `(SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id) AS total,
   (SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id AND r.status = 'sent') AS sent,
   (SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id AND r.status = 'pending') AS pending,
-  (SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id AND r.status IN ('skipped','failed')) AS skipped`;
+  (SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id AND r.status IN ('skipped','failed')) AS skipped,
+  (SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id AND r.email_status = 'sent') AS emailed,
+  (SELECT COUNT(*) FROM notification_recipients r WHERE r.notification_id = n.id AND r.email_status = 'failed') AS email_failed`;
 
 export async function listNotifications(db: Db, limit = 50) {
   return all<NotificationRow>(db, `SELECT n.*, ${COUNTS} FROM notifications n ORDER BY n.created_at DESC LIMIT ?`, limit);
@@ -266,9 +317,13 @@ export async function getNotification(db: Db, id: string) {
     status: "pending" | "sent" | "skipped" | "failed";
     sent_at: string | null;
     error: string | null;
+    email: string | null;
+    email_status: "none" | "pending" | "sent" | "failed";
+    email_error: string | null;
   }>(
     db,
-    `SELECT r.id, r.client_id, c.full_name, r.phone, r.body, r.status, r.sent_at, r.error
+    `SELECT r.id, r.client_id, c.full_name, r.phone, r.body, r.status, r.sent_at, r.error,
+       r.email, r.email_status, r.email_error
      FROM notification_recipients r JOIN clients c ON c.id = r.client_id
      WHERE r.notification_id = ?
      ORDER BY CASE r.status WHEN 'pending' THEN 0 WHEN 'failed' THEN 1 WHEN 'sent' THEN 2 ELSE 3 END, c.full_name`,
@@ -277,7 +332,7 @@ export async function getNotification(db: Db, id: string) {
   return { ...n, recipients };
 }
 
-export async function setRecipientStatus(db: Db, recipientId: string, status: "pending" | "sent" | "skipped") {
+export async function setRecipientStatus(db: Db, recipientId: string, status: "pending" | "sent" | "skipped" | "failed") {
   await run(
     db,
     "UPDATE notification_recipients SET status = ?, sent_at = ? WHERE id = ?",
@@ -289,9 +344,18 @@ export async function setRecipientStatus(db: Db, recipientId: string, status: "p
 
 /** Messages a client received (for the client page). */
 export async function clientMessages(db: Db, clientId: string, limit = 20) {
-  return all<{ id: string; notification_id: string; body: string; status: string; sent_at: string | null; created_at: string }>(
+  return all<{
+    id: string;
+    notification_id: string;
+    body: string;
+    status: string;
+    sent_at: string | null;
+    created_at: string;
+    email_status: string;
+    kind: string;
+  }>(
     db,
-    `SELECT r.id, r.notification_id, r.body, r.status, r.sent_at, n.created_at
+    `SELECT r.id, r.notification_id, r.body, r.status, r.sent_at, n.created_at, r.email_status, n.kind
      FROM notification_recipients r JOIN notifications n ON n.id = r.notification_id
      WHERE r.client_id = ? ORDER BY n.created_at DESC LIMIT ?`,
     clientId,

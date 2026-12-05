@@ -20,7 +20,9 @@ export const PLACEHOLDERS = [
   "negocio",
 ] as const;
 export type Placeholder = (typeof PLACEHOLDERS)[number];
-export type MessageVars = Partial<Record<Placeholder, string>>;
+/** Internal helpers used by automatic reminders (not offered in the composer). */
+export type InternalPlaceholder = "en_lugar" | "clases_restantes_txt";
+export type MessageVars = Partial<Record<Placeholder | InternalPlaceholder, string>>;
 
 export const SESSION_PLACEHOLDERS: Placeholder[] = ["clase", "fecha", "hora", "lugar"];
 
@@ -87,7 +89,7 @@ export const TEMPLATES: MessageTemplate[] = [
 export function renderTemplate(template: string, vars: MessageVars): string {
   return template
     .replace(/\{\s*([a-z_]+)\s*\}/gi, (_, key: string) => {
-      const k = key.toLowerCase() as Placeholder;
+      const k = key.toLowerCase() as keyof MessageVars;
       return vars[k] ?? "";
     })
     .replace(/[ \t]{2,}/g, " ")

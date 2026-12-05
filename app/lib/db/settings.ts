@@ -10,6 +10,18 @@ export interface Settings {
   bank_details: string;
   trial_enabled: boolean;
   public_base_url: string;
+  reminder_day_before: boolean;
+  reminder_day_before_time: string;
+  reminder_hours_before: number;
+  renewal_nudge: boolean;
+  wa_template_day_before: string;
+  wa_template_hours_before: string;
+  wa_template_renewal: string;
+  wa_template_language: string;
+  reminder_email: boolean;
+  reminder_whatsapp: boolean;
+  email_from: string;
+  email_reply_to: string;
 }
 
 export const EDITABLE_SETTINGS = [
@@ -20,6 +32,18 @@ export const EDITABLE_SETTINGS = [
   "bank_details",
   "trial_enabled",
   "public_base_url",
+  "reminder_day_before",
+  "reminder_day_before_time",
+  "reminder_hours_before",
+  "renewal_nudge",
+  "wa_template_day_before",
+  "wa_template_hours_before",
+  "wa_template_renewal",
+  "wa_template_language",
+  "reminder_email",
+  "reminder_whatsapp",
+  "email_from",
+  "email_reply_to",
 ] as const;
 
 export async function getRawSettings(db: Db): Promise<Record<string, string>> {
@@ -42,6 +66,18 @@ export async function getSettings(db: Db): Promise<Settings> {
     bank_details: r.bank_details ?? "",
     trial_enabled: (r.trial_enabled ?? "1") === "1",
     public_base_url: r.public_base_url ?? "",
+    reminder_day_before: (r.reminder_day_before ?? "1") === "1",
+    reminder_day_before_time: /^\d{2}:\d{2}$/.test(r.reminder_day_before_time ?? "") ? r.reminder_day_before_time : "19:00",
+    reminder_hours_before: int(r.reminder_hours_before, 2),
+    renewal_nudge: (r.renewal_nudge ?? "1") === "1",
+    wa_template_day_before: r.wa_template_day_before ?? "",
+    wa_template_hours_before: r.wa_template_hours_before ?? "",
+    wa_template_renewal: r.wa_template_renewal ?? "",
+    wa_template_language: r.wa_template_language || "es",
+    reminder_email: (r.reminder_email ?? "1") === "1",
+    reminder_whatsapp: (r.reminder_whatsapp ?? "1") === "1",
+    email_from: r.email_from ?? "",
+    email_reply_to: r.email_reply_to ?? "",
   };
 }
 

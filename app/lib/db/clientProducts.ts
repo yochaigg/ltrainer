@@ -1,5 +1,7 @@
 import { applyDelta, packStatusAfter, type Pack } from "../credits";
-import { discountedPrice, promotionApplies } from "../pricing";
+import { discountedPrice, packWindow, promotionApplies } from "../pricing";
+import { autoRenewDue, renewalStartDate } from "../reminders";
+import { localDate, TZ } from "../time";
 import { all, first, run, stmt, tx, uid, nowIso, type Db } from "./index";
 import { getProduct, getPromotion } from "./products";
 import type { ClientProduct } from "./types";
@@ -67,6 +69,8 @@ export interface AssignInput {
   price_cents?: number | null; // override charged price (after promo); default computed
   notes: string | null;
   today: string; // local date, for promotion validity
+  paid?: boolean; // default true; false = "payment due" (shown on Today)
+  auto_renew?: boolean;
 }
 
 /**
@@ -89,8 +93,8 @@ export async function assignProduct(db: Db, a: AssignInput): Promise<string> {
     stmt(
       db,
       `INSERT INTO client_products (id, client_id, product_id, sessions_total, sessions_left, starts_at, expires_at,
-         status, notes, price_cents, paid_cents, promotion_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         status, notes, price_cents, paid_cents, promotion_id, payment_status, paid_at, auto_renew)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       a.client_id,
       product.id,
@@ -103,6 +107,9 @@ export async function assignProduct(db: Db, a: AssignInput): Promise<string> {
       product.price_cents,
       paid,
       promo?.id ?? null,
+      a.paid === false ? "due" : "paid",
+      a.paid === false ? null : nowIso(),
+      a.auto_renew ? 1 : 0,
     ),
   ];
   if (a.sessions_total !== null) {
@@ -211,9 +218,12 @@ export async function cancelPack(db: Db, id: string, refundCents: number, reason
     stmt(
       db,
       `UPDATE client_products SET status = 'cancelled', refunded_cents = refunded_cents + ?, refund_reason = ?,
+         refunded_at = CASE WHEN ? > 0 THEN ? ELSE refunded_at END, auto_renew = 0,
          sessions_left = CASE WHEN sessions_left IS NULL THEN NULL ELSE 0 END WHERE id = ?`,
       refundCents,
       reason,
+      refundCents,
+      nowIso(),
       id,
     ),
     stmt(
@@ -237,6 +247,70 @@ export async function cancelPack(db: Db, id: string, refundCents: number, reason
     );
   }
   await tx(db, statements);
+}
+
+/** Mark a pack paid / payment due. */
+export async function setPaymentStatus(db: Db, id: string, status: "paid" | "due") {
+  await run(
+    db,
+    "UPDATE client_products SET payment_status = ?, paid_at = ? WHERE id = ?",
+    status,
+    status === "paid" ? nowIso() : null,
+    id,
+  );
+}
+
+export async function setAutoRenew(db: Db, id: string, on: boolean) {
+  await run(db, "UPDATE client_products SET auto_renew = ? WHERE id = ?", on ? 1 : 0, id);
+}
+
+/**
+ * Renew a pack: same product at today's price, starting the day after the old
+ * one ends (or today if it's used up / already over). Auto-renew carries over.
+ * Returns the new pack id.
+ */
+export async function renewPack(
+  db: Db,
+  id: string,
+  opts: { paid: boolean; now?: Date; tz?: string; note?: string },
+): Promise<string> {
+  const now = opts.now ?? new Date();
+  const tz = opts.tz ?? TZ;
+  const cp = await getClientProduct(db, id);
+  if (!cp) throw new Error("Pack not found");
+  if (cp.renewed_to_id) throw new Error("This pack was already renewed");
+  const product = await getProduct(db, cp.product_id);
+  if (!product) throw new Error("Product not found");
+  const start = renewalStartDate(cp, now, tz);
+  const w = packWindow(start, product.valid_days, tz);
+  const newId = await assignProduct(db, {
+    client_id: cp.client_id,
+    product_id: product.id,
+    ...w,
+    sessions_total: product.sessions_included,
+    promotion_id: null,
+    notes: opts.note ?? "Renewal",
+    today: localDate(now, tz),
+    paid: opts.paid,
+    auto_renew: !!cp.auto_renew,
+  });
+  await run(db, "UPDATE client_products SET renewed_to_id = ?, auto_renew = 0 WHERE id = ?", newId, id);
+  return newId;
+}
+
+/** Cron: renew packs with auto-renew that are used up or expired. New pack = payment due. */
+export async function processAutoRenewals(db: Db, now = new Date(), tz = TZ): Promise<number> {
+  const rows = await all<ClientProduct>(
+    db,
+    `SELECT * FROM client_products WHERE auto_renew = 1 AND renewed_to_id IS NULL AND status IN ('active','expired')`,
+  );
+  let n = 0;
+  for (const p of rows) {
+    if (!autoRenewDue(p, now)) continue;
+    await renewPack(db, p.id, { paid: false, now, tz, note: "Auto-renewal" });
+    n++;
+  }
+  return n;
 }
 
 /** Pause / resume a pack. */

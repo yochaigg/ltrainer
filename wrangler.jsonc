@@ -23,8 +23,13 @@
 	],
 	"triggers": {
 		// 06:00 UTC = 03:00 America/Montevideo (UTC-3, no DST)
-		"crons": ["0 6 * * *"]
+		"crons": ["0 6 * * *", "*/15 * * * *"]
 	},
+	// Email to clients (optional). Turn on Cloudflare Email Service for your domain
+	// (README → "Email to clients"), then remove the // on the 3 lines below and deploy.
+	// "send_email": [
+	// 	{ "name": "EMAIL" }
+	// ],
 	"observability": {
 		"enabled": true
 	},
