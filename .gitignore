@@ -37,3 +37,6 @@ secrets.*
 # Allowed examples
 !.dev.vars.example
 !.env.example
+
+# Git bundle for moving the code by hand
+*.bundle
